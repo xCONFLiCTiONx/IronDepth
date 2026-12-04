@@ -515,6 +515,8 @@ data class BunkerState(
     val autoSustainEnabled: Boolean = false,
     val autoAcceptAway: Boolean = true,
     val autoCollectAway: Boolean = true,
+    val designatedHunterId: String? = null,
+    val designatedScavengerId: String? = null,
     val lastSavedEpochMs: Long = 0L,
     val totalPlaySeconds: Float = 0f,
     val incidentsResolved: Int = 0

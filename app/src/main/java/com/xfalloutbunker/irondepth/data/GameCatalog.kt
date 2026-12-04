@@ -407,9 +407,39 @@ object GameCatalog {
                 rank = CommandRank.DEPT_CHIEF,
                 ledDepartment = Department.SECURITY_OPS,
                 stats = ValorsStats(vitality = 4, agility = 4, logic = 2, optics = 4, resolve = 3, savvy = 2),
-                assignedRoomId = gate.id,
-                worldX = 1.0f, targetX = 1.0f, worldFloor = 0f, targetFloor = 0,
+                assignedRoomId = null,
+                state = SurvivorState.EXPLORING,
+                worldX = 0.2f, targetX = 0.2f, worldFloor = 0f, targetFloor = 0,
                 weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Voltaic Arc Pistol", minDamage = 6, maxDamage = 9)
+            ),
+            generateSurvivor(rng).copy(
+                name = "Kael Thorne",
+                stats = ValorsStats(vitality = 3, agility = 3, logic = 3, optics = 3, resolve = 4, savvy = 4),
+                assignedRoomId = null,
+                state = SurvivorState.EXPLORING,
+                worldX = 0.2f, targetX = 0.2f, worldFloor = 0f, targetFloor = 0,
+                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Pneumatic Wrench", minDamage = 4, maxDamage = 7)
+            )
+        )
+
+        val hunter = starters[5]
+        val scavenger = starters[6]
+        val initialExpeditions = listOf(
+            WastelandExpedition(
+                id = "exp_hunt_init",
+                survivorId = hunter.id,
+                mission = ExpeditionMission.HUNT_GATHER,
+                medGelCount = 1,
+                radFlushCount = 0,
+                logs = listOf(ExpeditionLogEntry(0, "${hunter.name} is out hunting game and foraging raw food."))
+            ),
+            WastelandExpedition(
+                id = "exp_scav_init",
+                survivorId = scavenger.id,
+                mission = ExpeditionMission.SCAVENGE,
+                medGelCount = 1,
+                radFlushCount = 0,
+                logs = listOf(ExpeditionLogEntry(0, "${scavenger.name} is out scavenging scrap, alloy & gear."))
             )
         )
 
@@ -417,6 +447,9 @@ object GameCatalog {
             rooms = rooms,
             rocks = rocks,
             survivors = starters,
+            expeditions = initialExpeditions,
+            designatedHunterId = hunter.id,
+            designatedScavengerId = scavenger.id,
             inventory = listOf(
                 randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Aegis Field Vest", outfitColorHex = 0xFF334155, statBonuses = mapOf(StatType.VITALITY to 1))
             ),

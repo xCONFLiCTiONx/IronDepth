@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,9 +27,14 @@ fun WastelandSheet(
     onRecall: (String) -> Unit,
     onCollect: (String) -> Unit,
     onDispatchSurvivor: (String, ExpeditionMission) -> Unit,
+    onSetDesignatedRole: (ExpeditionMission, String?) -> Unit,
+    onAutoAssignRoles: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedMission by remember { mutableStateOf(ExpeditionMission.HUNT_GATHER) }
+
+    val hunter = state.survivors.firstOrNull { it.id == state.designatedHunterId }
+    val scavenger = state.survivors.firstOrNull { it.id == state.designatedScavengerId }
 
     val idleOrReady = remember(state.survivors, selectedMission) {
         val base = state.survivors.filter {
@@ -56,10 +62,52 @@ fun WastelandSheet(
             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Dedicated Standing Expedition Roles (Always Hunting Food + Always Hunting Loot)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "STANDING RUNNERS (AUTO-RETURN & REDEPLOY)",
+                        color = IronColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StandingRoleCard(
+                            title = "FOOD HUNTER",
+                            assignedName = hunter?.name,
+                            accent = IronColors.Success,
+                            onClear = { onSetDesignatedRole(ExpeditionMission.HUNT_GATHER, null) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StandingRoleCard(
+                            title = "LOOT SCAVENGER",
+                            assignedName = scavenger?.name,
+                            accent = IronColors.AccentBright,
+                            onClear = { onSetDesignatedRole(ExpeditionMission.SCAVENGE, null) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (hunter == null || scavenger == null) {
+                        ActionButton(
+                            label = "AUTO-ASSIGN BEST HUNTER & SCAVENGER",
+                            bg = IronColors.AccentContainer,
+                            border = IronColors.Accent,
+                            textColor = IronColors.AccentBright,
+                            enabled = state.activeSurvivors.isNotEmpty(),
+                            onClick = onAutoAssignRoles,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
             if (state.expeditions.isEmpty()) {
                 item {
                     Text(
-                        text = "No scouts outside. Send someone to Hunt & Gather raw food for the Kitchen, or Scavenge for Scrap, Alloy, Tech & Gear!",
+                        text = "No scouts outside. Assign a Food Hunter and Loot Scavenger above, or dispatch a survivor below!",
                         color = IronColors.TextMuted,
                         fontSize = 11.sp
                     )
@@ -69,6 +117,8 @@ fun WastelandSheet(
             items(state.expeditions, key = { it.id }) { exp ->
                 val sv = state.survivors.firstOrNull { it.id == exp.survivorId }
                 val readyToCollect = exp.returning && exp.returnSecondsRemaining <= 0.5f
+                val isAutoLoop = (exp.survivorId == state.designatedHunterId && exp.mission == ExpeditionMission.HUNT_GATHER) ||
+                    (exp.survivorId == state.designatedScavengerId && exp.mission == ExpeditionMission.SCAVENGE)
 
                 Column(
                     modifier = Modifier
@@ -96,6 +146,14 @@ fun WastelandSheet(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
+                                if (isAutoLoop) {
+                                    Text(
+                                        text = "AUTO-LOOP",
+                                        color = IronColors.Water,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
                             }
                             val status = when {
                                 readyToCollect -> "Arrived at Blast Gate!"
@@ -150,7 +208,7 @@ fun WastelandSheet(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "SELECT MISSION & DISPATCH SURVIVOR",
+                            text = "ASSIGN ROLE OR DISPATCH SURVIVOR",
                             color = IronColors.TextMuted,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -208,17 +266,77 @@ fun WastelandSheet(
                             Text("${sv.name} (Lvl ${sv.level})", color = IronColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Text(statLine, color = IronColors.TextMuted, fontSize = 10.sp)
                         }
-                        ActionButton(
-                            label = if (selectedMission == ExpeditionMission.HUNT_GATHER) "SEND HUNT" else "SCAVENGE",
-                            bg = if (selectedMission == ExpeditionMission.HUNT_GATHER) IronColors.Success else IronColors.Accent,
-                            border = if (selectedMission == ExpeditionMission.HUNT_GATHER) IronColors.Success else IronColors.Accent,
-                            textColor = IronColors.Bg,
-                            enabled = true,
-                            onClick = { onDispatchSurvivor(sv.id, selectedMission) }
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val roleAccent = if (selectedMission == ExpeditionMission.HUNT_GATHER) IronColors.Success else IronColors.Accent
+                            ActionButton(
+                                label = "AUTO",
+                                bg = roleAccent,
+                                border = roleAccent,
+                                textColor = IronColors.Bg,
+                                enabled = true,
+                                onClick = { onSetDesignatedRole(selectedMission, sv.id) }
+                            )
+                            ActionButton(
+                                label = "ONCE",
+                                bg = IronColors.Raised,
+                                border = IronColors.Border,
+                                textColor = IronColors.TextPrimary,
+                                enabled = true,
+                                onClick = { onDispatchSurvivor(sv.id, selectedMission) }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StandingRoleCard(
+    title: String,
+    assignedName: String?,
+    accent: Color,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val active = assignedName != null
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) accent.copy(alpha = 0.12f) else IronColors.DangerContainer.copy(alpha = 0.45f))
+            .border(1.dp, if (active) accent else IronColors.Danger, RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, color = if (active) accent else IronColors.Danger, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+            if (active) {
+                Text(
+                    text = "STOP",
+                    color = IronColors.TextMuted,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable(onClick = onClear)
+                )
+            }
+        }
+        Text(
+            text = assignedName ?: "None Assigned!",
+            color = if (active) IronColors.TextPrimary else IronColors.Danger,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        Text(
+            text = if (active) "Always running & auto-delivering" else "Pick a survivor below",
+            color = IronColors.TextMuted,
+            fontSize = 9.sp,
+            maxLines = 1
+        )
     }
 }

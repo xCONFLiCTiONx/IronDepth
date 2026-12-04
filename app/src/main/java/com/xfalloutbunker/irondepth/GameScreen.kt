@@ -239,6 +239,8 @@ fun GameScreen(
                 onRecall = { expId -> engine.recallExpedition(expId) },
                 onCollect = { expId -> engine.collectExpedition(expId) },
                 onDispatchSurvivor = { svId, mission -> engine.sendToWasteland(svId, mission) },
+                onSetDesignatedRole = { mission, svId -> engine.setDesignatedRole(mission, svId) },
+                onAutoAssignRoles = { engine.autoAssignStandingExpeditions() },
                 onDismiss = { activeSheet = ActiveSheet.NONE }
             )
             ActiveSheet.WORKSHOP -> WorkshopTechSheet(

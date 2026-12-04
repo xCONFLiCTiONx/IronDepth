@@ -683,10 +683,79 @@ class BunkerEngine(
         medDelta = medGelRemaining - s.medGel
         radDelta = radFlushRemaining - s.radFlush
 
-        // 7. Wasteland Expeditions tick (Hunt & Gather vs Scavenge)
-        val updatedExpeditions = s.expeditions.map { exp ->
+        // 7. Wasteland Expeditions tick (Hunt & Gather vs Scavenge + Auto-Looping Designated Runners!)
+        var expRawFoodGain = 0f
+        var expWaterGain = 0f
+        val expGearGained = mutableListOf<GearItem>()
+        val updatedExpeditions = mutableListOf<WastelandExpedition>()
+
+        for (exp in s.expeditions) {
+            val isDesignatedHunter = exp.survivorId == s.designatedHunterId && exp.mission == ExpeditionMission.HUNT_GATHER
+            val isDesignatedScavenger = exp.survivorId == s.designatedScavengerId && exp.mission == ExpeditionMission.SCAVENGE
+            val isAutoLoop = isDesignatedHunter || isDesignatedScavenger
+
             if (exp.returning) {
-                exp.copy(returnSecondsRemaining = (exp.returnSecondsRemaining - dt).coerceAtLeast(0f))
+                val rem = (exp.returnSecondsRemaining - dt).coerceAtLeast(0f)
+                if (isAutoLoop && rem <= 0.05f) {
+                    // Auto-unload haul at Blast Gate & immediately redeploy for continuous supply!
+                    expRawFoodGain += exp.foundRawFood
+                    expWaterGain += exp.foundWater
+                    scrapDelta += exp.foundScrap
+                    alloyDelta += exp.foundAlloy
+                    techDelta += exp.foundTech
+                    expGearGained += exp.foundGear
+
+                    val svIdx = updatedSurvivors.indexOfFirst { it.id == exp.survivorId }
+                    val svName = if (svIdx >= 0) updatedSurvivors[svIdx].name.substringBefore(" ") else "Scout"
+                    if (svIdx >= 0) {
+                        val sv = updatedSurvivors[svIdx]
+                        val trainStat = if (exp.mission == ExpeditionMission.HUNT_GATHER) StatType.AGILITY else StatType.SAVVY
+                        val nextSXp = (sv.statXp[trainStat] ?: 0f) + 18f
+                        val neededSXp = sv.statXpForNext(trainStat)
+                        var newStats = sv.stats
+                        var newStatXp = sv.statXp
+                        if (sv.stats.get(trainStat) < 10 && nextSXp >= neededSXp) {
+                            newStats = sv.stats.plus(mapOf(trainStat to 1))
+                            newStatXp = sv.statXp + (trainStat to 0f)
+                            pushFloat("$svName: +1 ${trainStat.label.uppercase()}!", 0.8f, 0f, 0xFF22C55E)
+                        } else {
+                            newStatXp = sv.statXp + (trainStat to nextSXp)
+                        }
+                        updatedSurvivors[svIdx] = sv.copy(
+                            xp = (sv.xp + 24f).coerceAtMost(sv.xpForNextLevel()),
+                            pendingLevelUp = sv.pendingLevelUp || (sv.xp + 24f >= sv.xpForNextLevel() && sv.level < 50),
+                            stats = newStats,
+                            statXp = newStatXp
+                        )
+                    }
+
+                    if (exp.mission == ExpeditionMission.HUNT_GATHER) {
+                        pushFloat("+${exp.foundRawFood} RAW FOOD", 0.7f, 0f, 0xFF22C55E)
+                    } else {
+                        val lootTxt = if (exp.foundGear.isNotEmpty()) "+${exp.foundScrap}s +${exp.foundGear.size} GEAR" else "+${exp.foundScrap} SCRAP"
+                        pushFloat(lootTxt, 1.2f, 0f, 0xFFFAAD3F)
+                    }
+
+                    // Redeploy automatically
+                    updatedExpeditions += WastelandExpedition(
+                        id = "exp_${UUID.randomUUID().toString().take(6)}",
+                        survivorId = exp.survivorId,
+                        mission = exp.mission,
+                        medGelCount = exp.medGelCount,
+                        radFlushCount = exp.radFlushCount,
+                        logs = listOf(
+                            ExpeditionLogEntry(
+                                0,
+                                if (exp.mission == ExpeditionMission.HUNT_GATHER)
+                                    "Delivered +${exp.foundRawFood} Raw Food & headed back out to hunt."
+                                else
+                                    "Delivered +${exp.foundScrap} Scrap & headed back out to scavenge."
+                            )
+                        )
+                    )
+                } else {
+                    updatedExpeditions += exp.copy(returnSecondsRemaining = rem)
+                }
             } else {
                 val newElapsed = exp.elapsedSeconds + dt
                 var nextTimer = exp.nextEventTimer - dt
@@ -757,17 +826,59 @@ class BunkerEngine(
                         nextTimer = rng.nextInt(16, 26).toFloat()
                     }
                 }
-                exp.copy(
-                    elapsedSeconds = newElapsed,
-                    nextEventTimer = nextTimer,
-                    foundRawFood = rawFoodFound,
-                    foundWater = waterFound,
-                    foundScrap = scrapFound,
-                    foundAlloy = alloyFound,
-                    foundTech = techFound,
-                    foundGear = gearFound,
-                    logs = logs
-                )
+
+                val patrolLimit = if (exp.mission == ExpeditionMission.HUNT_GATHER) 75f else 105f
+                if (isAutoLoop && newElapsed >= patrolLimit) {
+                    updatedExpeditions += exp.copy(
+                        elapsedSeconds = newElapsed,
+                        returning = true,
+                        returnSecondsRemaining = 14f,
+                        nextEventTimer = nextTimer,
+                        foundRawFood = rawFoodFound,
+                        foundWater = waterFound,
+                        foundScrap = scrapFound,
+                        foundAlloy = alloyFound,
+                        foundTech = techFound,
+                        foundGear = gearFound,
+                        logs = (logs + ExpeditionLogEntry((newElapsed / 60f).toInt().coerceAtLeast(1), "Patrol complete — returning to deliver haul.")).takeLast(18)
+                    )
+                } else {
+                    updatedExpeditions += exp.copy(
+                        elapsedSeconds = newElapsed,
+                        nextEventTimer = nextTimer,
+                        foundRawFood = rawFoodFound,
+                        foundWater = waterFound,
+                        foundScrap = scrapFound,
+                        foundAlloy = alloyFound,
+                        foundTech = techFound,
+                        foundGear = gearFound,
+                        logs = logs
+                    )
+                }
+            }
+        }
+
+        // Ensure designated Hunter & Scavenger are always out on duty if idle in the bunker
+        val designatedPairs = listOfNotNull(
+            s.designatedHunterId?.let { it to ExpeditionMission.HUNT_GATHER },
+            s.designatedScavengerId?.let { it to ExpeditionMission.SCAVENGE }
+        )
+        for ((desId, desMission) in designatedPairs) {
+            val alreadyOut = updatedExpeditions.any { it.survivorId == desId }
+            if (!alreadyOut) {
+                val svIdx = updatedSurvivors.indexOfFirst { it.id == desId }
+                if (svIdx >= 0 && updatedSurvivors[svIdx].state != SurvivorState.WAITING_AT_GATE) {
+                    val sv = updatedSurvivors[svIdx]
+                    updatedSurvivors[svIdx] = sv.copy(assignedRoomId = null, emergencyRoomId = null, state = SurvivorState.EXPLORING)
+                    updatedExpeditions += WastelandExpedition(
+                        id = "exp_${UUID.randomUUID().toString().take(6)}",
+                        survivorId = desId,
+                        mission = desMission,
+                        medGelCount = 0,
+                        radFlushCount = 0,
+                        logs = listOf(ExpeditionLogEntry(0, "${sv.name} auto-deployed for ${desMission.title}."))
+                    )
+                }
             }
         }
 
@@ -778,15 +889,16 @@ class BunkerEngine(
 
         return s.copy(
             power = (s.power + powerGain).coerceAtMost(s.maxPower),
-            water = (s.water + waterGain).coerceAtMost(s.maxWater),
+            water = (s.water + waterGain + expWaterGain).coerceAtMost(s.maxWater),
             food = (s.food + foodGain).coerceAtMost(s.maxFood),
-            rawFood = (s.rawFood - rawFoodUsed).coerceIn(0f, s.maxRawFood),
+            rawFood = (s.rawFood - rawFoodUsed + expRawFoodGain).coerceIn(0f, s.maxRawFood),
             oxygen = (s.oxygen + oxygenGain).coerceAtMost(s.maxOxygen),
             scrap = s.scrap + scrapDelta,
             alloy = s.alloy + alloyDelta,
             techParts = s.techParts + techDelta,
             medGel = (s.medGel + medDelta).coerceAtMost(s.maxMedGel),
             radFlush = (s.radFlush + radDelta).coerceAtMost(s.maxRadFlush),
+            inventory = if (expGearGained.isEmpty()) s.inventory else s.inventory + expGearGained,
             rooms = updatedRooms,
             survivors = updatedSurvivors,
             expeditions = updatedExpeditions,
@@ -1149,6 +1261,8 @@ class BunkerEngine(
         sound.playClick()
         commitAction { cur ->
             cur.copy(
+                designatedHunterId = if (cur.designatedHunterId == survivorId) null else cur.designatedHunterId,
+                designatedScavengerId = if (cur.designatedScavengerId == survivorId) null else cur.designatedScavengerId,
                 survivors = cur.survivors.map { item ->
                     when (item.id) {
                         survivorId -> item.copy(
@@ -1392,10 +1506,84 @@ class BunkerEngine(
         return true
     }
 
+    fun setDesignatedRole(mission: ExpeditionMission, survivorId: String?) {
+        sound.playBuild()
+        commitAction { cur ->
+            val nextHunter = when {
+                mission == ExpeditionMission.HUNT_GATHER -> survivorId
+                cur.designatedHunterId == survivorId -> null
+                else -> cur.designatedHunterId
+            }
+            val nextScavenger = when {
+                mission == ExpeditionMission.SCAVENGE -> survivorId
+                cur.designatedScavengerId == survivorId -> null
+                else -> cur.designatedScavengerId
+            }
+            var updatedExps = cur.expeditions
+            var updatedSvs = cur.survivors
+            if (survivorId != null) {
+                val sv = cur.survivors.firstOrNull { it.id == survivorId }
+                if (sv != null && sv.state != SurvivorState.WAITING_AT_GATE) {
+                    val existingExp = cur.expeditions.firstOrNull { it.survivorId == survivorId }
+                    if (existingExp == null) {
+                        val med = min(1, cur.medGel)
+                        updatedExps = updatedExps + WastelandExpedition(
+                            id = "exp_${UUID.randomUUID().toString().take(6)}",
+                            survivorId = survivorId,
+                            mission = mission,
+                            medGelCount = med,
+                            radFlushCount = 0,
+                            logs = listOf(ExpeditionLogEntry(0, "${sv.name} assigned to continuous ${mission.title}."))
+                        )
+                        updatedSvs = updatedSvs.map {
+                            if (it.id == survivorId) it.copy(assignedRoomId = null, emergencyRoomId = null, state = SurvivorState.EXPLORING) else it
+                        }
+                    } else if (!existingExp.returning && existingExp.mission != mission) {
+                        updatedExps = updatedExps.map {
+                            if (it.id == existingExp.id) it.copy(mission = mission) else it
+                        }
+                    }
+                }
+            }
+            cur.copy(
+                designatedHunterId = nextHunter,
+                designatedScavengerId = nextScavenger,
+                expeditions = updatedExps,
+                survivors = updatedSvs
+            )
+        }
+        val label = if (mission == ExpeditionMission.HUNT_GATHER) "Dedicated Food Hunter" else "Dedicated Loot Scavenger"
+        val name = liveState.survivors.firstOrNull { it.id == survivorId }?.name
+        showBanner(if (name != null) "$name assigned as $label (auto-looping)!" else "$label role cleared.")
+    }
+
+    fun autoAssignStandingExpeditions() {
+        val s = liveState
+        val active = s.activeSurvivors
+        if (active.isEmpty()) return
+        var hunterId = s.designatedHunterId?.takeIf { id -> active.any { it.id == id } }
+        var scavId = s.designatedScavengerId?.takeIf { id -> active.any { it.id == id } }
+        if (hunterId == null) {
+            hunterId = active.filter { it.id != scavId }
+                .maxByOrNull { val e = it.effectiveStats(); e.agility + e.optics + e.vitality }?.id
+            if (hunterId != null) setDesignatedRole(ExpeditionMission.HUNT_GATHER, hunterId)
+        }
+        if (scavId == null) {
+            scavId = active.filter { it.id != hunterId }
+                .maxByOrNull { val e = it.effectiveStats(); e.savvy * 2 + e.resolve }?.id
+            if (scavId != null) setDesignatedRole(ExpeditionMission.SCAVENGE, scavId)
+        }
+    }
+
     fun recallExpedition(expeditionId: String) {
         sound.playClick()
         commitAction { cur ->
+            val expTarget = cur.expeditions.firstOrNull { it.id == expeditionId }
+            val clearHunter = expTarget != null && cur.designatedHunterId == expTarget.survivorId
+            val clearScav = expTarget != null && cur.designatedScavengerId == expTarget.survivorId
             cur.copy(
+                designatedHunterId = if (clearHunter) null else cur.designatedHunterId,
+                designatedScavengerId = if (clearScav) null else cur.designatedScavengerId,
                 expeditions = cur.expeditions.map { exp ->
                     if (exp.id == expeditionId && !exp.returning) {
                         val returnSec = (exp.elapsedSeconds * 0.35f).coerceIn(8f, 120f)

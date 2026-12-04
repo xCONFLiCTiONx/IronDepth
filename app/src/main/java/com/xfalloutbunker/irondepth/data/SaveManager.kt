@@ -280,8 +280,27 @@ class SaveManager(context: Context) {
                     remainingExpeditions += exp.copy(returnSecondsRemaining = rem)
                 }
             } else {
+                val isAutoLoop = (exp.survivorId == state.designatedHunterId && exp.mission == ExpeditionMission.HUNT_GATHER) ||
+                    (exp.survivorId == state.designatedScavengerId && exp.mission == ExpeditionMission.SCAVENGE)
                 val bonusEvents = (elapsedSec / 75f).toInt().coerceAtMost(10)
-                if (exp.mission == ExpeditionMission.HUNT_GATHER) {
+                if (isAutoLoop && bonusEvents > 0) {
+                    if (exp.mission == ExpeditionMission.HUNT_GATHER) {
+                        val rfGain = bonusEvents * 6
+                        val wtGain = bonusEvents * 3
+                        rawFood = (rawFood + rfGain).coerceAtMost(state.maxRawFood)
+                        water = (water + wtGain).coerceAtMost(state.maxWater)
+                        lines += "Dedicated Hunter delivered +$rfGain Raw Food & +$wtGain Water."
+                    } else {
+                        val scGain = bonusEvents * 18
+                        val alGain = bonusEvents / 2
+                        val tcGain = bonusEvents / 3
+                        scrap += scGain
+                        alloy += alGain
+                        techParts += tcGain
+                        lines += "Dedicated Scavenger delivered +$scGain Scrap, +$alGain Alloy."
+                    }
+                    remainingExpeditions += exp.copy(elapsedSeconds = 0f, foundRawFood = 0, foundWater = 0, foundScrap = 0, foundAlloy = 0, foundTech = 0)
+                } else if (exp.mission == ExpeditionMission.HUNT_GATHER) {
                     remainingExpeditions += exp.copy(
                         elapsedSeconds = exp.elapsedSeconds + elapsedSec,
                         foundRawFood = exp.foundRawFood + bonusEvents * 5,
