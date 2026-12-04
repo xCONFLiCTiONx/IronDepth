@@ -1,0 +1,31 @@
+# Build & Gradle
+.gradle/
+build/
+*/build/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local config & IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Secrets, keystores, logs, scratch
+*.jks
+*.keystore
+*.pfx
+*.key
+.env*
+*.log
+*.db
+art_src/
+Backups/
+Downloads/
+Logs/
+*-Setup.exe

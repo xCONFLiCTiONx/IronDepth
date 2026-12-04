@@ -1,0 +1,1489 @@
+package com.xfalloutbunker.irondepth.engine
+
+import com.xfalloutbunker.irondepth.data.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.random.Random
+
+data class CrateRewardCard(
+    val title: String,
+    val subtitle: String,
+    val rarity: ItemRarity
+)
+
+class BunkerEngine(
+    initialState: BunkerState,
+    initialOfflineReport: OfflineReport?,
+    private val saveManager: SaveManager,
+    val sound: SoundEngine
+) {
+    private val rng = Random(System.currentTimeMillis())
+
+    private val _state = MutableStateFlow(recalculateCaps(initialState))
+    val state: StateFlow<BunkerState> = _state.asStateFlow()
+
+    private val _offlineReport = MutableStateFlow(initialOfflineReport)
+    val offlineReport: StateFlow<OfflineReport?> = _offlineReport.asStateFlow()
+
+    @Volatile
+    var liveState: BunkerState = _state.value
+        private set
+
+    fun dismissOfflineReport() {
+        _offlineReport.value = null
+    }
+
+    fun onResumeFromBackground() {
+        val loaded = saveManager.load() ?: return
+        if (loaded.offlineReport != null) {
+            val recalc = recalculateCaps(loaded.state)
+            liveState = recalc
+            _state.value = recalc
+            _offlineReport.value = loaded.offlineReport
+        }
+    }
+
+    private val _floatingTexts = MutableStateFlow<List<FloatingText>>(emptyList())
+    val floatingTexts: StateFlow<List<FloatingText>> = _floatingTexts.asStateFlow()
+
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private var saveAccumulator = 0f
+    private var uiPublishAccumulator = 0f
+    private var bannerTimer = 0f
+
+    init {
+        sound.enabled = initialState.soundEnabled
+        // Ensure existing saves have a Director + initial Chiefs so leadership works immediately
+        if (liveState.director == null && liveState.activeSurvivors.isNotEmpty()) {
+            commitAction { ensureDefaultLeadership(it) }
+        }
+    }
+
+    private fun ensureDefaultLeadership(s: BunkerState): BunkerState {
+        val list = s.survivors.toMutableList()
+        val activeIdx = list.indices.filter { list[it].state != SurvivorState.WAITING_AT_GATE }
+        if (activeIdx.isEmpty()) return s
+        if (list.none { it.rank == CommandRank.DIRECTOR }) {
+            val bestBoss = activeIdx.maxByOrNull { list[it].stats.savvy + list[it].stats.resolve }!!
+            list[bestBoss] = list[bestBoss].copy(rank = CommandRank.DIRECTOR, ledDepartment = Department.ENERGY)
+        }
+        if (list.none { it.rank == CommandRank.DEPUTY } && activeIdx.size >= 2) {
+            val bestDep = activeIdx.filter { list[it].rank == CommandRank.OPERATIVE }
+                .maxByOrNull { list[it].stats.logic + list[it].stats.savvy }
+            if (bestDep != null) {
+                list[bestDep] = list[bestDep].copy(rank = CommandRank.DEPUTY)
+            }
+        }
+        for (dept in Department.entries) {
+            if (list.none { it.ledDepartment == dept && it.rank != CommandRank.OPERATIVE }) {
+                val cand = activeIdx.firstOrNull { list[it].rank == CommandRank.OPERATIVE }
+                if (cand != null) {
+                    list[cand] = list[cand].copy(rank = CommandRank.DEPT_CHIEF, ledDepartment = dept)
+                }
+            }
+        }
+        return s.copy(survivors = list)
+    }
+
+    private fun commitAction(transform: (BunkerState) -> BunkerState) {
+        val next = transform(liveState)
+        liveState = next
+        _state.value = next
+        uiPublishAccumulator = 0f
+    }
+
+    fun tick(dtRaw: Float) {
+        val dt = dtRaw.coerceIn(0.001f, 0.1f)
+        saveAccumulator += dt
+        uiPublishAccumulator += dt
+        if (bannerTimer > 0f) {
+            bannerTimer -= dt
+            if (bannerTimer <= 0f) _bannerMessage.value = null
+        }
+
+        // Advance floating popups
+        if (_floatingTexts.value.isNotEmpty()) {
+            _floatingTexts.update { list ->
+                list.map { it.copy(age = it.age + dt, worldFloor = it.worldFloor - dt * 0.25f) }
+                    .filter { it.age < 1.55f }
+            }
+        }
+
+        liveState = simulateStep(liveState, dt)
+
+        // Publish to Compose HUD/Sheets at 4Hz so LazyColumns & buttons never fight 60Hz recompositions
+        if (uiPublishAccumulator >= 0.25f) {
+            uiPublishAccumulator = 0f
+            _state.value = liveState
+        }
+
+        if (saveAccumulator >= 12f) {
+            saveAccumulator = 0f
+            saveManager.save(liveState)
+        }
+    }
+
+    fun saveNow() {
+        saveManager.save(liveState)
+    }
+
+    private fun pushFloat(text: String, worldX: Float, worldFloor: Float, colorHex: Long) {
+        val item = FloatingText(
+            id = UUID.randomUUID().toString().take(6),
+            text = text,
+            worldX = worldX,
+            worldFloor = worldFloor,
+            colorHex = colorHex
+        )
+        _floatingTexts.update { (it + item).takeLast(24) }
+    }
+
+    private fun showBanner(msg: String) {
+        _bannerMessage.value = msg
+        bannerTimer = 4.2f
+    }
+
+    private fun simulateStep(s0: BunkerState, dt: Float): BunkerState {
+        var s = s0.copy(
+            totalPlaySeconds = s0.totalPlaySeconds + dt,
+            dayTime = (s0.dayTime + dt / 240f) % 1f
+        )
+
+        // Weather transitions
+        var weatherTimer = s.weatherTimer - dt
+        var weather = s.weather
+        if (weatherTimer <= 0f) {
+            weather = WeatherKind.entries.random(rng)
+            weatherTimer = rng.nextInt(55, 110).toFloat()
+        }
+        s = s.copy(weather = weather, weatherTimer = weatherTimer)
+
+        // 1. Resource Consumption
+        val hasSolar = "solar_surface_array" in s.unlockedTechIds
+        val hasDeepVent = "deep_ventilation" in s.unlockedTechIds
+        val hasRadCrops = "rad_resistant_crops" in s.unlockedTechIds
+        val hasAutoDrones = "auto_drones" in s.unlockedTechIds
+        val hasBulkheads = "reinforced_bulkheads" in s.unlockedTechIds
+        val hasExo = "exo_fabrication" in s.unlockedTechIds
+
+        val solarGain = if (hasSolar) 1.8f * dt else 0f
+        val newPower = (s.power + solarGain - s.powerDemandPerSec * dt).coerceIn(0f, s.maxPower)
+        val newWater = (s.water - s.waterDemandPerSec * dt).coerceIn(0f, s.maxWater)
+        val newFood = (s.food - s.foodDemandPerSec * dt).coerceIn(0f, s.maxFood)
+        val o2Mult = if (hasDeepVent) 0.65f else 1f
+        val newOxygen = (s.oxygen - s.oxygenDemandPerSec * o2Mult * dt).coerceIn(0f, s.maxOxygen)
+
+        s = s.copy(power = newPower, water = newWater, food = newFood, oxygen = newOxygen)
+
+        // 2. Power allocation (rooms shut down if power is critically low)
+        val powerThreshold = (s.maxPower * 0.14f).coerceAtLeast(18f)
+        val lowPower = s.power < powerThreshold
+        val updatedRooms = s.rooms.toMutableList()
+        val poweredRoomsCount = if (lowPower) (updatedRooms.size / 2).coerceAtLeast(2) else updatedRooms.size
+
+        val moraleBonus = 1f + ((s.averageMorale - 50) / 250f).coerceIn(-0.15f, 0.25f)
+        val hasDirector = s.director != null
+        val hasDeputy = s.deputy != null
+        val commandEfficiency = 1f + (if (hasDirector) 0.12f else 0f) + (if (hasDeputy) 0.15f else 0f)
+        val autoActive = s.autoSustainEnabled && (hasDirector || hasDeputy)
+
+        // 3. Room production, integrity repair & incident ticks
+        val roomsToSpreadTo = mutableListOf<Pair<Int, IncidentType>>()
+        var scrapDelta = 0
+        var alloyDelta = 0
+        var techDelta = 0
+        var medDelta = 0
+        var radDelta = 0
+        var powerGain = 0f
+        var waterGain = 0f
+        var foodGain = 0f
+        var oxygenGain = 0f
+        var incidentsResolvedDelta = 0
+
+        for (i in updatedRooms.indices) {
+            var room = updatedRooms[i]
+            val isPowerGen = room.type == RoomType.POWER_TURBINE || room.type == RoomType.GEO_REACTOR
+            val isPowered = isPowerGen || !lowPower || i < poweredRoomsCount
+            val workers = s.survivors.filter {
+                it.assignedRoomId == room.id && it.emergencyRoomId == null && it.state == SurvivorState.WORKING
+            }
+            val deptHasLeader = room.type.department?.let { dept ->
+                s.chiefFor(dept) != null || (hasDirector && s.director?.ledDepartment == dept)
+            } ?: hasDirector
+
+            // Decay rush risk slowly
+            val decayedRisk = (room.rushRiskBonus - dt * 0.45f).coerceAtLeast(0f)
+
+            // Handle active incident
+            var incident = room.incident
+            var integrity = room.integrity
+            if (incident != null) {
+                val defenders = s.survivors.filter {
+                    val targetId = it.emergencyRoomId ?: it.assignedRoomId
+                    targetId == room.id &&
+                        (it.state == SurvivorState.FIGHTING || it.state == SurvivorState.WORKING)
+                }
+                val dps = defenders.sumOf {
+                    val base = it.averageDamage() * (if (hasExo) 1.25f else 1f) * commandEfficiency
+                    base.toDouble()
+                }.toFloat() + (if (room.type == RoomType.BLAST_GATE) room.level * 3.5f else 0.8f)
+
+                val newHp = incident.hp - dps * dt
+                // Gentle structural wear while incident burns (never permanently destroys room — floors at 20%!)
+                integrity = (integrity - dt * 1.1f).coerceAtLeast(20f)
+                val spreadMult = if (hasBulkheads) 0.45f else 0.85f
+                val newSpread = incident.spreadTimer - dt * spreadMult
+
+                if (newHp <= 0f) {
+                    incident = null
+                    incidentsResolvedDelta++
+                    val bounty = 55 + room.level * 30
+                    scrapDelta += bounty
+                    pushFloat("+$bounty SCRAP (SECURED)", room.startCol + room.width * 0.5f, room.floor.toFloat(), 0xFF22C55E)
+                    sound.playCollect()
+                } else {
+                    if (newSpread <= 0f) {
+                        roomsToSpreadTo += Pair(i, incident.type)
+                        incident = incident.copy(hp = newHp, spreadTimer = 42f)
+                    } else {
+                        incident = incident.copy(hp = newHp, spreadTimer = newSpread)
+                    }
+                }
+            } else if (integrity < 100f) {
+                // Autonomous crew repair once threat is cleared!
+                val repairRate = (if (workers.isNotEmpty()) 4.5f else 2.2f) * (if (autoActive || deptHasLeader) 1.6f else 1f)
+                integrity = (integrity + repairRate * dt).coerceAtMost(100f)
+            }
+
+            // Production progress
+            var prog = room.productionProgress
+            var ready = room.readyToCollect
+            val integrityMult = (0.55f + 0.45f * (integrity / 100f))
+            if (incident == null && isPowered && workers.isNotEmpty() && isProducer(room.type)) {
+                val statType = room.type.primaryStat ?: StatType.RESOLVE
+                val totalStat = workers.sumOf { it.effectiveStats().get(statType) }
+                val baseSpeed = when (room.type) {
+                    RoomType.POWER_TURBINE -> 0.056f
+                    RoomType.GEO_REACTOR -> 0.072f
+                    RoomType.WATER_PURIFIER -> 0.052f
+                    RoomType.HYDRO_FARM -> 0.052f
+                    RoomType.ATMO_SCRUBBER -> 0.058f
+                    RoomType.MED_BAY -> 0.028f
+                    RoomType.BIO_LAB -> 0.026f
+                    RoomType.FORGE_WORKSHOP -> 0.028f
+                    else -> 0f
+                }
+                val levelSpeed = 1f + (room.level - 1) * 0.30f
+                val statSpeed = 0.72f + totalStat * 0.09f
+                val leaderBoost = if (deptHasLeader) 1.22f else 1f
+                val overclockMult = if (hasAutoDrones) 1.25f else 1f
+                prog = (prog + baseSpeed * levelSpeed * statSpeed * moraleBonus * commandEfficiency * leaderBoost * overclockMult * integrityMult * dt).coerceAtMost(1f)
+                if (prog >= 1f) {
+                    if (autoActive && deptHasLeader) {
+                        // Autonomous self-sustaining harvest via Director + Dept Chief!
+                        val yieldAmt = computeRoomYield(room, hasRadCrops)
+                        val cx = room.startCol + room.width * 0.5f
+                        val fy = room.floor.toFloat()
+                        when (room.type) {
+                            RoomType.POWER_TURBINE, RoomType.GEO_REACTOR -> {
+                                powerGain += yieldAmt
+                                pushFloat("+${yieldAmt.toInt()} kW", cx, fy, 0xFFFAAD3F)
+                            }
+                            RoomType.WATER_PURIFIER -> {
+                                waterGain += yieldAmt
+                                pushFloat("+${yieldAmt.toInt()} H2O", cx, fy, 0xFF38BDF8)
+                            }
+                            RoomType.HYDRO_FARM -> {
+                                foodGain += yieldAmt
+                                pushFloat("+${yieldAmt.toInt()} FOOD", cx, fy, 0xFF22C55E)
+                            }
+                            RoomType.ATMO_SCRUBBER -> {
+                                oxygenGain += yieldAmt
+                                pushFloat("+${yieldAmt.toInt()} O2", cx, fy, 0xFF2DD4BF)
+                            }
+                            RoomType.MED_BAY -> medDelta += room.width * room.level
+                            RoomType.BIO_LAB -> {
+                                radDelta += room.width * room.level
+                                techDelta += 1
+                            }
+                            RoomType.FORGE_WORKSHOP -> alloyDelta += 2 + room.width * room.level
+                            else -> Unit
+                        }
+                        scrapDelta += (6 + room.width * 3 + room.level * 2)
+                        prog = 0f
+                        ready = false
+                    } else {
+                        ready = true
+                    }
+                }
+            }
+
+            updatedRooms[i] = room.copy(
+                powered = isPowered,
+                integrity = integrity,
+                productionProgress = prog,
+                readyToCollect = ready,
+                rushRiskBonus = decayedRisk,
+                incident = incident
+            )
+        }
+
+        // Apply incident spread (capped to at most 2 simultaneous incidents so bunker stays fair)
+        val activeIncidentCount = updatedRooms.count { it.incident != null }
+        if (activeIncidentCount < 2) {
+            for ((srcIdx, incType) in roomsToSpreadTo) {
+                val src = updatedRooms[srcIdx]
+                val adj = updatedRooms.indexOfFirst {
+                    it.incident == null && it.type != RoomType.ELEVATOR &&
+                        ((it.floor == src.floor && (it.endColExclusive == src.startCol || it.startCol == src.endColExclusive)) ||
+                            (abs(it.floor - src.floor) == 1 && it.startCol == src.startCol))
+                }
+                if (adj >= 0) {
+                    updatedRooms[adj] = updatedRooms[adj].copy(
+                        incident = RoomIncident(type = incType, hp = 48f, maxHp = 48f, spreadTimer = 45f)
+                    )
+                    break
+                }
+            }
+        }
+
+        // 4. Random Incident Spawner — MINIMUM 5 MINUTES (300..450s) real-time cooldown!
+        val anyIncidentNow = updatedRooms.any { it.incident != null }
+        var incidentCd = if (anyIncidentNow) s.incidentCooldown else (s.incidentCooldown - dt)
+        if (!anyIncidentNow && incidentCd <= 0f && s.totalPlaySeconds >= 300f) {
+            val candidates = updatedRooms.indices.filter {
+                val r = updatedRooms[it]
+                r.type != RoomType.ELEVATOR
+            }
+            if (candidates.isNotEmpty()) {
+                val pick = candidates.random(rng)
+                val targetRoom = updatedRooms[pick]
+                val incType = if (targetRoom.type == RoomType.BLAST_GATE) {
+                    IncidentType.RAIDERS
+                } else {
+                    listOf(IncidentType.FIRE, IncidentType.CRAWLERS, IncidentType.SURGE).random(rng)
+                }
+                val hp = (58f + targetRoom.width * 18f + targetRoom.level * 14f)
+                updatedRooms[pick] = targetRoom.copy(
+                    incident = RoomIncident(type = incType, hp = hp, maxHp = hp, spreadTimer = 42f, enemyCount = targetRoom.width + 1)
+                )
+                sound.playAlarm()
+                showBanner("ALERT: ${incType.title} in ${targetRoom.type.title}! All hands responding!")
+                // Randomized 5 to 7.5 minutes real-time before next threat!
+                incidentCd = rng.nextInt(300, 451).toFloat()
+            } else {
+                incidentCd = 300f
+            }
+        }
+
+        // 5. Comms Array & Natural Wanderer Recruiting (+ Director Auto-Admit!)
+        var recruitTimer = s.recruitTimer - dt
+        val waitingCount = s.survivors.count { it.state == SurvivorState.WAITING_AT_GATE }
+        val commsBoost = updatedRooms.filter { it.type == RoomType.COMMS_ARRAY && it.powered }
+            .sumOf { it.width * it.level }
+        val updatedSurvivors = s.survivors.toMutableList()
+        if (recruitTimer <= 0f && waitingCount < 2 && s.activeSurvivors.size < s.maxPopulation) {
+            val newcomer = GameCatalog.generateSurvivor(rng, waitingAtGate = true)
+            updatedSurvivors += newcomer
+            if (!autoActive) {
+                showBanner("Wanderer ${newcomer.name} arrived at the Blast Gate!")
+            }
+            recruitTimer = (110f - commsBoost * 14f).coerceAtLeast(45f)
+        }
+
+        // Autonomous Director operations: Auto-admit waiting wanderers & auto-assign idle crew
+        if (autoActive) {
+            var activePop = updatedSurvivors.count { it.state != SurvivorState.WAITING_AT_GATE }
+            for (i in updatedSurvivors.indices) {
+                val sv = updatedSurvivors[i]
+                if (sv.state == SurvivorState.WAITING_AT_GATE && activePop < s.maxPopulation) {
+                    val bestRoom = updatedRooms
+                        .filter { r ->
+                            r.type != RoomType.ELEVATOR &&
+                                updatedSurvivors.count { it.assignedRoomId == r.id } < r.maxWorkers
+                        }
+                        .maxByOrNull { r ->
+                            r.type.primaryStat?.let { sv.effectiveStats().get(it) } ?: 1
+                        }
+                    if (bestRoom != null) {
+                        updatedSurvivors[i] = sv.copy(
+                            state = SurvivorState.WALKING,
+                            assignedRoomId = bestRoom.id,
+                            worldX = 0.25f,
+                            speechBubble = "Assigned by Director!",
+                            speechTimer = 2.5f
+                        )
+                        activePop++
+                    }
+                }
+            }
+        }
+
+        // 6. ALL-HANDS EMERGENCY RESPONSE & SMART MULTI-ROOM SPLITTING!
+        val endangeredRooms = updatedRooms.filter { it.incident != null }
+        if (endangeredRooms.isNotEmpty()) {
+            val responders = updatedSurvivors.indices.filter {
+                val st = updatedSurvivors[it].state
+                st != SurvivorState.EXPLORING && st != SurvivorState.WAITING_AT_GATE
+            }
+            responders.forEachIndexed { idx, svIdx ->
+                val targetIncidentRoom = endangeredRooms[idx % endangeredRooms.size]
+                val sv = updatedSurvivors[svIdx]
+                if (sv.emergencyRoomId != targetIncidentRoom.id) {
+                    updatedSurvivors[svIdx] = sv.copy(
+                        emergencyRoomId = targetIncidentRoom.id,
+                        speechBubble = if (idx == 0) "All hands! Move in!" else sv.speechBubble,
+                        speechTimer = if (idx == 0) 2.2f else sv.speechTimer
+                    )
+                }
+            }
+        } else {
+            // All clear! Return everyone to their assigned stations
+            for (i in updatedSurvivors.indices) {
+                if (updatedSurvivors[i].emergencyRoomId != null) {
+                    updatedSurvivors[i] = updatedSurvivors[i].copy(emergencyRoomId = null)
+                }
+            }
+        }
+
+        // 7. Survivor Movement, Elevator Transit, Health, Radiation, Morale & XP
+        val foodStarving = s.food < s.maxFood * 0.12f
+        val waterLow = s.water < s.maxWater * 0.12f
+        val oxygenLow = s.oxygen < s.maxOxygen * 0.15f
+        val elevatorCols = updatedRooms.filter { it.type == RoomType.ELEVATOR }.map { it.startCol }.distinct()
+        val mainElevCol = elevatorCols.firstOrNull() ?: GameCatalog.ELEVATOR_DEFAULT_COL
+        var medGelRemaining = s.medGel + medDelta
+        var radFlushRemaining = s.radFlush + radDelta
+
+        for (i in updatedSurvivors.indices) {
+            var sv = updatedSurvivors[i]
+            if (sv.state == SurvivorState.EXPLORING || sv.state == SurvivorState.WAITING_AT_GATE) {
+                updatedSurvivors[i] = sv.copy(animPhase = sv.animPhase + dt * 2.5f)
+                continue
+            }
+
+            val activeTargetRoomId = sv.emergencyRoomId ?: sv.assignedRoomId
+            val room = updatedRooms.firstOrNull { it.id == activeTargetRoomId }
+            val desiredFloor = room?.floor ?: 0
+            val desiredX = if (room != null) {
+                val workersInRoom = updatedSurvivors.filter { (it.emergencyRoomId ?: it.assignedRoomId) == room.id }
+                val idx = workersInRoom.indexOfFirst { it.id == sv.id }.coerceAtLeast(0)
+                val slotFrac = (idx + 0.5f) / workersInRoom.size.coerceAtLeast(1)
+                room.startCol + 0.18f + slotFrac * (room.width - 0.36f)
+            } else {
+                1.0f
+            }
+
+            // Pathfinding across floors via elevator (faster sprint during emergencies!)
+            var wx = sv.worldX
+            var wf = sv.worldFloor
+            var facingRight = sv.facingRight
+            var st = sv.state
+            val isEmergency = sv.emergencyRoomId != null
+            val walkSpeed = if (isEmergency) 2.35f else 1.65f
+            val elevSpeed = if (isEmergency) 2.85f else 2.1f
+
+            if (abs(wf - desiredFloor) > 0.04f) {
+                val elevX = mainElevCol + 0.5f
+                if (abs(wx - elevX) > 0.06f) {
+                    val dir = if (elevX > wx) 1f else -1f
+                    wx += dir * walkSpeed * dt
+                    if ((dir > 0 && wx > elevX) || (dir < 0 && wx < elevX)) wx = elevX
+                    facingRight = dir > 0
+                    st = SurvivorState.WALKING
+                } else {
+                    val dir = if (desiredFloor > wf) 1f else -1f
+                    wf += dir * elevSpeed * dt
+                    if ((dir > 0 && wf > desiredFloor) || (dir < 0 && wf < desiredFloor)) wf = desiredFloor.toFloat()
+                    st = SurvivorState.RIDING_ELEVATOR
+                }
+            } else {
+                wf = desiredFloor.toFloat()
+                if (abs(wx - desiredX) > 0.05f) {
+                    val dir = if (desiredX > wx) 1f else -1f
+                    wx += dir * walkSpeed * dt
+                    if ((dir > 0 && wx > desiredX) || (dir < 0 && wx < desiredX)) wx = desiredX
+                    facingRight = dir > 0
+                    st = SurvivorState.WALKING
+                } else {
+                    st = when {
+                        room?.incident != null -> SurvivorState.FIGHTING
+                        room?.needsRepair == true -> SurvivorState.REPAIRING
+                        else -> SurvivorState.WORKING
+                    }
+                }
+            }
+
+            // Combat damage during incidents + Director Auto-Heal
+            var hp = sv.hp
+            var rad = sv.radiation
+            if (room?.incident != null && st == SurvivorState.FIGHTING) {
+                val dmg = when (room.incident.type) {
+                    IncidentType.RAIDERS -> 3.0f
+                    IncidentType.CRAWLERS -> 2.3f
+                    IncidentType.FIRE -> 1.8f
+                    IncidentType.SURGE -> 1.6f
+                }
+                hp = (hp - dmg * dt).coerceAtLeast(18f)
+            } else {
+                if (!foodStarving && !waterLow && hp < sv.effectiveMaxHp()) {
+                    hp = (hp + 2.2f * dt).coerceAtMost(sv.effectiveMaxHp())
+                }
+            }
+
+            if (foodStarving) hp = (hp - 1.0f * dt).coerceAtLeast(20f)
+            if (waterLow) rad = (rad + 0.7f * dt).coerceAtMost(sv.maxHp * 0.45f)
+            hp = hp.coerceAtMost(sv.effectiveMaxHp())
+
+            if (autoActive && hp < sv.effectiveMaxHp() * 0.55f && medGelRemaining > 0) {
+                medGelRemaining--
+                hp = sv.effectiveMaxHp()
+            }
+            if (autoActive && rad > 18f && radFlushRemaining > 0) {
+                radFlushRemaining--
+                rad = 0f
+            }
+
+            // Morale drift
+            val statMatch = room?.type?.primaryStat?.let { sv.effectiveStats().get(it) >= 4 } ?: false
+            var targetMorale = 78f
+            if (statMatch) targetMorale += 12f
+            if (hasDirector) targetMorale += 6f
+            if (hasDeepVent) targetMorale += 6f
+            if (commsBoost > 0) targetMorale += (commsBoost * 3f).coerceAtMost(10f)
+            if (foodStarving) targetMorale -= 18f
+            if (waterLow) targetMorale -= 18f
+            if (oxygenLow) targetMorale -= 15f
+            if (room?.powered == false) targetMorale -= 12f
+            targetMorale = targetMorale.coerceIn(25f, 100f)
+            val newMorale = sv.morale + (targetMorale - sv.morale) * dt * 0.14f
+
+            // XP gain & Director Auto-Level-Up
+            val xpMult = if (hasExo) 1.15f else 1f
+            val xpGain = when (st) {
+                SurvivorState.WORKING, SurvivorState.REPAIRING -> 2.2f * dt * xpMult
+                SurvivorState.FIGHTING -> 7.0f * dt * xpMult
+                else -> 0f
+            }
+            var newXp = sv.xp + xpGain
+            var lvl = sv.level
+            var maxHp = sv.maxHp
+            var pendingLvl = sv.pendingLevelUp
+            if (newXp >= sv.xpForNextLevel() && lvl < 50) {
+                if (autoActive) {
+                    scrapDelta += 20 + lvl * 12
+                    lvl++
+                    maxHp += 10f
+                    hp = (maxHp - rad).coerceAtLeast(hp)
+                    newXp = 0f
+                    pendingLvl = false
+                    pushFloat("${sv.name.substringBefore(" ")} LVL $lvl!", wx, wf, 0xFFFACC15)
+                } else {
+                    pendingLvl = true
+                    newXp = sv.xpForNextLevel()
+                }
+            }
+
+            val speechTimer = (sv.speechTimer - dt).coerceAtLeast(0f)
+            val speech = if (speechTimer <= 0f) null else sv.speechBubble
+
+            updatedSurvivors[i] = sv.copy(
+                worldX = wx,
+                worldFloor = wf,
+                targetX = desiredX,
+                targetFloor = desiredFloor,
+                facingRight = facingRight,
+                state = st,
+                animPhase = sv.animPhase + dt * (if (st == SurvivorState.WALKING) 8.5f else 3.2f),
+                level = lvl,
+                maxHp = maxHp,
+                hp = hp,
+                radiation = rad,
+                morale = newMorale,
+                xp = newXp,
+                pendingLevelUp = pendingLvl,
+                speechBubble = speech,
+                speechTimer = speechTimer
+            )
+        }
+        medDelta = medGelRemaining - s.medGel
+        radDelta = radFlushRemaining - s.radFlush
+
+        // 7. Wasteland Expeditions tick
+        val updatedExpeditions = s.expeditions.map { exp ->
+            if (exp.returning) {
+                exp.copy(returnSecondsRemaining = (exp.returnSecondsRemaining - dt).coerceAtLeast(0f))
+            } else {
+                val newElapsed = exp.elapsedSeconds + dt
+                var nextTimer = exp.nextEventTimer - dt
+                var scrapFound = exp.foundScrap
+                var alloyFound = exp.foundAlloy
+                var techFound = exp.foundTech
+                var gearFound = exp.foundGear
+                var logs = exp.logs
+                if (nextTimer <= 0f) {
+                    val sv = updatedSurvivors.firstOrNull { it.id == exp.survivorId }
+                    val savvy = sv?.effectiveStats()?.savvy ?: 3
+                    val mins = (newElapsed / 60f).toInt().coerceAtLeast(1)
+                    val roll = rng.nextFloat()
+                    if (roll < 0.24f + savvy * 0.02f) {
+                        val rarity = when {
+                            newElapsed > 300f && rng.nextFloat() < 0.25f -> ItemRarity.EPIC
+                            rng.nextFloat() < 0.45f -> ItemRarity.RARE
+                            else -> ItemRarity.COMMON
+                        }
+                        val item = GameCatalog.randomGear(rarity, rng)
+                        gearFound = gearFound + item
+                        logs = (logs + ExpeditionLogEntry(mins, "Recovered ${item.rarity.label} ${item.name}!", isLoot = true)).takeLast(18)
+                    } else if (roll < 0.65f) {
+                        val sc = rng.nextInt(25, 65) + savvy * 5
+                        val al = rng.nextInt(1, 4)
+                        val tc = if (rng.nextFloat() < 0.45f) 1 else 0
+                        scrapFound += sc
+                        alloyFound += al
+                        techFound += tc
+                        logs = (logs + ExpeditionLogEntry(mins, "Salvaged +$sc Scrap, +$al Alloy${if (tc > 0) ", +1 Tech" else ""}.", isLoot = true)).takeLast(18)
+                    } else {
+                        val flavor = GameCatalog.wastelandEncounters.random(rng)
+                        logs = (logs + ExpeditionLogEntry(mins, flavor)).takeLast(18)
+                    }
+                    nextTimer = rng.nextInt(14, 24).toFloat()
+                }
+                exp.copy(
+                    elapsedSeconds = newElapsed,
+                    nextEventTimer = nextTimer,
+                    foundScrap = scrapFound,
+                    foundAlloy = alloyFound,
+                    foundTech = techFound,
+                    foundGear = gearFound,
+                    logs = logs
+                )
+            }
+        }
+
+        // Apply objectives progress for incidents resolved
+        val updatedObjectives = if (incidentsResolvedDelta > 0) {
+            advanceObjectives(s.objectives, ObjectiveKind.RESOLVE_INCIDENT, incidentsResolvedDelta)
+        } else s.objectives
+
+        return s.copy(
+            power = (s.power + powerGain).coerceAtMost(s.maxPower),
+            water = (s.water + waterGain).coerceAtMost(s.maxWater),
+            food = (s.food + foodGain).coerceAtMost(s.maxFood),
+            oxygen = (s.oxygen + oxygenGain).coerceAtMost(s.maxOxygen),
+            scrap = s.scrap + scrapDelta,
+            alloy = s.alloy + alloyDelta,
+            techParts = s.techParts + techDelta,
+            medGel = (s.medGel + medDelta).coerceAtMost(s.maxMedGel),
+            radFlush = (s.radFlush + radDelta).coerceAtMost(s.maxRadFlush),
+            rooms = updatedRooms,
+            survivors = updatedSurvivors,
+            expeditions = updatedExpeditions,
+            objectives = updatedObjectives,
+            incidentCooldown = incidentCd,
+            recruitTimer = recruitTimer,
+            incidentsResolved = s.incidentsResolved + incidentsResolvedDelta
+        )
+    }
+
+    private fun isProducer(type: RoomType): Boolean = type in setOf(
+        RoomType.POWER_TURBINE, RoomType.GEO_REACTOR,
+        RoomType.WATER_PURIFIER, RoomType.HYDRO_FARM,
+        RoomType.ATMO_SCRUBBER, RoomType.MED_BAY,
+        RoomType.BIO_LAB, RoomType.FORGE_WORKSHOP
+    )
+
+    private fun computeRoomYield(room: BunkerRoom, hasRadCrops: Boolean): Float {
+        val base = when (room.type) {
+            RoomType.POWER_TURBINE -> 38f
+            RoomType.GEO_REACTOR -> 78f
+            RoomType.WATER_PURIFIER -> 34f
+            RoomType.HYDRO_FARM -> 34f
+            RoomType.ATMO_SCRUBBER -> 40f
+            else -> 20f
+        }
+        val cropBoost = if (hasRadCrops && (room.type == RoomType.HYDRO_FARM || room.type == RoomType.WATER_PURIFIER)) 1.25f else 1f
+        return base * room.width * (1f + (room.level - 1) * 0.45f) * cropBoost
+    }
+
+    // ==================== PLAYER ACTIONS ====================
+
+    fun collectRoom(roomId: String): Boolean {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
+        if (!room.readyToCollect) return false
+        val hasRadCrops = "rad_resistant_crops" in s.unlockedTechIds
+        val cx = room.startCol + room.width * 0.5f
+        val fy = room.floor.toFloat()
+
+        var powerAdd = 0f
+        var waterAdd = 0f
+        var foodAdd = 0f
+        var o2Add = 0f
+        var medAdd = 0
+        var radAdd = 0
+        var alloyAdd = 0
+        var techAdd = 0
+        var scrapBonus = 6 + room.width * 4 + room.level * 3
+        if ("auto_drones" in s.unlockedTechIds) scrapBonus = (scrapBonus * 1.2f).toInt()
+        var objKind: ObjectiveKind? = null
+
+        when (room.type) {
+            RoomType.POWER_TURBINE, RoomType.GEO_REACTOR -> {
+                powerAdd = computeRoomYield(room, hasRadCrops)
+                pushFloat("+${powerAdd.toInt()} kW", cx, fy, 0xFFFAAD3F)
+                objKind = ObjectiveKind.COLLECT_POWER
+            }
+            RoomType.WATER_PURIFIER -> {
+                waterAdd = computeRoomYield(room, hasRadCrops)
+                pushFloat("+${waterAdd.toInt()} WATER", cx, fy, 0xFF38BDF8)
+                objKind = ObjectiveKind.COLLECT_WATER
+            }
+            RoomType.HYDRO_FARM -> {
+                foodAdd = computeRoomYield(room, hasRadCrops)
+                pushFloat("+${foodAdd.toInt()} FOOD", cx, fy, 0xFF22C55E)
+                objKind = ObjectiveKind.COLLECT_FOOD
+            }
+            RoomType.ATMO_SCRUBBER -> {
+                o2Add = computeRoomYield(room, hasRadCrops)
+                pushFloat("+${o2Add.toInt()} O2", cx, fy, 0xFF2DD4BF)
+            }
+            RoomType.MED_BAY -> {
+                medAdd = room.width * room.level
+                pushFloat("+$medAdd MED-GEL", cx, fy, 0xFF4ADE80)
+            }
+            RoomType.BIO_LAB -> {
+                radAdd = room.width * room.level
+                techAdd = 1
+                pushFloat("+$radAdd RAD-FLUSH  +1 TECH", cx, fy, 0xFFA78BFA)
+            }
+            RoomType.FORGE_WORKSHOP -> {
+                alloyAdd = 2 + room.width * room.level
+                pushFloat("+$alloyAdd ALLOY", cx, fy, 0xFFF38020)
+            }
+            else -> return false
+        }
+
+        sound.playCollect()
+        commitAction { cur ->
+            val updatedRooms = cur.rooms.map {
+                if (it.id == roomId) it.copy(productionProgress = 0f, readyToCollect = false) else it
+            }
+            val updatedObjs = if (objKind != null) advanceObjectives(cur.objectives, objKind, 1) else cur.objectives
+            cur.copy(
+                power = (cur.power + powerAdd).coerceAtMost(cur.maxPower),
+                water = (cur.water + waterAdd).coerceAtMost(cur.maxWater),
+                food = (cur.food + foodAdd).coerceAtMost(cur.maxFood),
+                oxygen = (cur.oxygen + o2Add).coerceAtMost(cur.maxOxygen),
+                medGel = (cur.medGel + medAdd).coerceAtMost(cur.maxMedGel),
+                radFlush = (cur.radFlush + radAdd).coerceAtMost(cur.maxRadFlush),
+                alloy = cur.alloy + alloyAdd,
+                techParts = cur.techParts + techAdd,
+                scrap = cur.scrap + scrapBonus,
+                rooms = updatedRooms,
+                objectives = updatedObjs
+            )
+        }
+        return true
+    }
+
+    fun rushRiskPercent(roomId: String): Int {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return 50
+        val workers = s.survivors.filter { it.assignedRoomId == roomId && it.state == SurvivorState.WORKING }
+        val statType = room.type.primaryStat ?: StatType.RESOLVE
+        val statSum = workers.sumOf { it.effectiveStats().get(statType) + it.effectiveStats().savvy }
+        val risk = (42f - statSum * 1.4f + room.rushRiskBonus).toInt()
+        return risk.coerceIn(12, 88)
+    }
+
+    fun rushRoom(roomId: String): Boolean {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
+        if (room.incident != null || !isProducer(room.type)) return false
+        val workers = s.survivors.filter { it.assignedRoomId == roomId && it.state == SurvivorState.WORKING }
+        if (workers.isEmpty()) {
+            showBanner("Assign at least 1 survivor before rushing!")
+            return false
+        }
+        val risk = rushRiskPercent(roomId)
+        val roll = rng.nextInt(1, 101)
+        val cx = room.startCol + room.width * 0.5f
+        val fy = room.floor.toFloat()
+
+        if (roll > risk) {
+            // Rush SUCCESS!
+            val bonusScrap = 35 + risk + room.width * 15
+            commitAction { cur ->
+                val rooms = cur.rooms.map {
+                    if (it.id == roomId) it.copy(
+                        productionProgress = 1f,
+                        readyToCollect = true,
+                        rushRiskBonus = (it.rushRiskBonus + 12f).coerceAtMost(45f)
+                    ) else it
+                }
+                cur.copy(
+                    scrap = cur.scrap + bonusScrap,
+                    rooms = rooms,
+                    objectives = advanceObjectives(cur.objectives, ObjectiveKind.RUSH_SUCCESS, 1)
+                )
+            }
+            collectRoom(roomId)
+            pushFloat("RUSH OK! +$bonusScrap SCRAP", cx, fy - 0.25f, 0xFF22C55E)
+            showBanner("Rush succeeded! +$bonusScrap Scrap bonus!")
+            return true
+        } else {
+            // Rush FAILED -> Incident!
+            val incType = listOf(IncidentType.FIRE, IncidentType.CRAWLERS, IncidentType.SURGE).random(rng)
+            val hp = 50f + room.width * 18f
+            commitAction { cur ->
+                cur.copy(
+                    rooms = cur.rooms.map {
+                        if (it.id == roomId) it.copy(
+                            incident = RoomIncident(type = incType, hp = hp, maxHp = hp),
+                            rushRiskBonus = (it.rushRiskBonus + 10f).coerceAtMost(45f)
+                        ) else it
+                    }
+                )
+            }
+            sound.playAlarm()
+            pushFloat("RUSH FAILED! ${incType.iconLabel}", cx, fy, 0xFFEF4444)
+            showBanner("Rush failed! ${incType.title} broke out in ${room.type.title}!")
+            return false
+        }
+    }
+
+    fun upgradeRoom(roomId: String): Boolean {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
+        val cost = room.upgradeCost()
+        if (cost <= 0 || s.scrap < cost) return false
+        sound.playBuild()
+        commitAction { cur ->
+            val updated = cur.copy(
+                scrap = cur.scrap - cost,
+                rooms = cur.rooms.map { if (it.id == roomId) it.copy(level = it.level + 1) else it },
+                objectives = advanceObjectives(cur.objectives, ObjectiveKind.UPGRADE_ROOM, 1)
+            )
+            recalculateCaps(updated)
+        }
+        pushFloat("UPGRADED LVL ${room.level + 1}", room.startCol + room.width * 0.5f, room.floor.toFloat(), 0xFFF38020)
+        return true
+    }
+
+    fun demolishRoom(roomId: String): Boolean {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
+        if (room.type == RoomType.BLAST_GATE) return false
+        val refund = (room.type.baseCost * room.width * 0.45f).toInt()
+        sound.playBuild()
+        commitAction { cur ->
+            val updated = cur.copy(
+                scrap = cur.scrap + refund,
+                rooms = cur.rooms.filterNot { it.id == roomId },
+                survivors = cur.survivors.map { if (it.assignedRoomId == roomId) it.copy(assignedRoomId = null) else it }
+            )
+            recalculateCaps(updated)
+        }
+        pushFloat("+$refund SCRAP", room.startCol + room.width * 0.5f, room.floor.toFloat(), 0xFFA1A1AA)
+        return true
+    }
+
+    fun canBuildAt(type: RoomType, floor: Int, col: Int): Boolean {
+        val s = liveState
+        if (floor !in 0 until GameCatalog.GRID_FLOORS || col !in 0 until GameCatalog.GRID_COLS) return false
+        if (s.scrap < type.baseCost) return false
+        // Occupied by room or rock?
+        if (s.rooms.any { it.floor == floor && col in it.startCol until it.endColExclusive }) return false
+        if (s.rocks.any { it.floor == floor && it.col == col }) return false
+
+        // Elevators must connect vertically to another elevator or horizontally to an existing room
+        if (type == RoomType.ELEVATOR) {
+            val adjVert = s.rooms.any { it.type == RoomType.ELEVATOR && it.startCol == col && abs(it.floor - floor) == 1 }
+            val adjHoriz = s.rooms.any { it.floor == floor && (it.endColExclusive == col || it.startCol == col + 1) }
+            return adjVert || adjHoriz
+        }
+
+        // Standard rooms must be adjacent horizontally to an existing room/elevator on the same floor
+        return s.rooms.any { it.floor == floor && (it.endColExclusive == col || it.startCol == col + 1) }
+    }
+
+    fun buildRoom(type: RoomType, floor: Int, col: Int): Boolean {
+        if (!canBuildAt(type, floor, col)) return false
+        sound.playBuild()
+        commitAction { cur ->
+            val newRoom = BunkerRoom(
+                id = "r_${UUID.randomUUID().toString().take(6)}",
+                type = type,
+                floor = floor,
+                startCol = col,
+                width = 1,
+                level = 1
+            )
+            val merged = mergeRooms(cur.rooms + newRoom, cur.survivors)
+            val updated = cur.copy(
+                scrap = cur.scrap - type.baseCost,
+                rooms = merged.first,
+                survivors = merged.second,
+                objectives = advanceObjectives(cur.objectives, ObjectiveKind.BUILD_ROOM, 1)
+            )
+            recalculateCaps(updated)
+        }
+        pushFloat("BUILT ${type.title.uppercase()}", col + 0.5f, floor.toFloat(), 0xFFF38020)
+        return true
+    }
+
+    fun clearRock(floor: Int, col: Int): Boolean {
+        val s = liveState
+        val rock = s.rocks.firstOrNull { it.floor == floor && it.col == col } ?: return false
+        if (s.scrap < rock.clearCost) {
+            showBanner("Need ${rock.clearCost} Scrap to excavate bedrock.")
+            return false
+        }
+        sound.playBuild()
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap - rock.clearCost,
+                rocks = cur.rocks.filterNot { it.floor == floor && it.col == col }
+            )
+        }
+        pushFloat("EXCAVATED!", col + 0.5f, floor.toFloat(), 0xFFFAAD3F)
+        return true
+    }
+
+    private fun mergeRooms(rooms: List<BunkerRoom>, survivors: List<Survivor>): Pair<List<BunkerRoom>, List<Survivor>> {
+        val list = rooms.toMutableList()
+        var svList = survivors
+        var changed = true
+        while (changed) {
+            changed = false
+            outer@ for (i in list.indices) {
+                for (j in list.indices) {
+                    if (i == j) continue
+                    val a = list[i]
+                    val b = list[j]
+                    if (a.type.canMerge && a.type == b.type && a.floor == b.floor &&
+                        a.level == b.level && a.endColExclusive == b.startCol &&
+                        a.width + b.width <= 3
+                    ) {
+                        val merged = a.copy(
+                            width = a.width + b.width,
+                            productionProgress = maxOf(a.productionProgress, b.productionProgress),
+                            readyToCollect = a.readyToCollect || b.readyToCollect
+                        )
+                        list[i] = merged
+                        list.removeAt(j)
+                        svList = svList.map { if (it.assignedRoomId == b.id) it.copy(assignedRoomId = a.id) else it }
+                        changed = true
+                        break@outer
+                    }
+                }
+            }
+        }
+        return Pair(list, svList)
+    }
+
+    fun assignSurvivor(survivorId: String, roomId: String): Boolean {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
+        if (room.type == RoomType.ELEVATOR) return false
+        val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
+        if (sv.state == SurvivorState.EXPLORING) return false
+        if (sv.state == SurvivorState.WAITING_AT_GATE && s.activeSurvivors.size >= s.maxPopulation) {
+            showBanner("Bunk Quarters full! Build or upgrade Bunk Quarters.")
+            return false
+        }
+
+        val currentWorkers = s.survivors.filter { it.assignedRoomId == roomId && it.id != survivorId }
+        val swapOutId = if (currentWorkers.size >= room.maxWorkers) currentWorkers.last().id else null
+        val previousRoomId = sv.assignedRoomId
+
+        sound.playClick()
+        commitAction { cur ->
+            cur.copy(
+                survivors = cur.survivors.map { item ->
+                    when (item.id) {
+                        survivorId -> item.copy(
+                            assignedRoomId = roomId,
+                            state = SurvivorState.WALKING,
+                            worldX = if (item.state == SurvivorState.WAITING_AT_GATE) 0.25f else item.worldX,
+                            speechBubble = if (item.state == SurvivorState.WAITING_AT_GATE) "Reporting in!" else "Moving out!",
+                            speechTimer = 2.0f
+                        )
+                        swapOutId -> item.copy(
+                            assignedRoomId = previousRoomId,
+                            state = SurvivorState.WALKING
+                        )
+                        else -> item
+                    }
+                }
+            )
+        }
+        return true
+    }
+
+    fun admitWaitingSurvivor(survivorId: String): Boolean {
+        val s = liveState
+        if (s.activeSurvivors.size >= s.maxPopulation) {
+            showBanner("Bunk Quarters full! Build or upgrade Bunk Quarters.")
+            return false
+        }
+        val targetRoom = s.rooms.firstOrNull { r ->
+            r.type != RoomType.ELEVATOR &&
+                s.survivors.count { it.assignedRoomId == r.id } < r.maxWorkers
+        } ?: s.rooms.firstOrNull { it.type == RoomType.BLAST_GATE }
+
+        sound.playCollect()
+        commitAction { cur ->
+            cur.copy(
+                survivors = cur.survivors.map { sv ->
+                    if (sv.id == survivorId) sv.copy(
+                        state = SurvivorState.WALKING,
+                        assignedRoomId = targetRoom?.id,
+                        worldX = 0.2f,
+                        speechBubble = "Glad to be inside!",
+                        speechTimer = 2.8f
+                    ) else sv
+                }
+            )
+        }
+        return true
+    }
+
+    fun claimSurvivorLevelUp(survivorId: String): Boolean {
+        val s = liveState
+        val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
+        if (!sv.pendingLevelUp) return false
+        val reward = 20 + sv.level * 12
+        sound.playLevelUp()
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap + reward,
+                survivors = cur.survivors.map { item ->
+                    if (item.id == survivorId) {
+                        val nextLvl = item.level + 1
+                        val newMaxHp = item.maxHp + 10f
+                        item.copy(
+                            level = nextLvl,
+                            xp = 0f,
+                            pendingLevelUp = false,
+                            maxHp = newMaxHp,
+                            hp = newMaxHp - item.radiation
+                        )
+                    } else item
+                }
+            )
+        }
+        pushFloat("LVL ${sv.level + 1}! +$reward SCRAP", sv.worldX, sv.worldFloor, 0xFFFACC15)
+        return true
+    }
+
+    fun healSurvivor(survivorId: String, useRadFlush: Boolean): Boolean {
+        val s = liveState
+        val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
+        if (useRadFlush) {
+            if (s.radFlush <= 0 || sv.radiation <= 0.5f) return false
+            sound.playCollect()
+            commitAction { cur ->
+                cur.copy(
+                    radFlush = cur.radFlush - 1,
+                    survivors = cur.survivors.map {
+                        if (it.id == survivorId) it.copy(radiation = 0f) else it
+                    }
+                )
+            }
+            pushFloat("RAD CLEARED", sv.worldX, sv.worldFloor, 0xFF38BDF8)
+        } else {
+            if (s.medGel <= 0 || sv.hp >= sv.effectiveMaxHp() - 0.5f) return false
+            sound.playCollect()
+            commitAction { cur ->
+                cur.copy(
+                    medGel = cur.medGel - 1,
+                    survivors = cur.survivors.map {
+                        if (it.id == survivorId) it.copy(hp = it.effectiveMaxHp()) else it
+                    }
+                )
+            }
+            pushFloat("+FULL HP", sv.worldX, sv.worldFloor, 0xFF22C55E)
+        }
+        return true
+    }
+
+    fun equipGear(survivorId: String, gearId: String): Boolean {
+        val s = liveState
+        val gear = s.inventory.firstOrNull { it.id == gearId } ?: return false
+        val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
+        sound.playClick()
+        commitAction { cur ->
+            val oldGear = if (gear.kind == GearKind.WEAPON) sv.weapon else sv.outfit
+            val newInv = cur.inventory.filterNot { it.id == gearId } + listOfNotNull(oldGear)
+            cur.copy(
+                inventory = newInv,
+                survivors = cur.survivors.map { item ->
+                    if (item.id == survivorId) {
+                        if (gear.kind == GearKind.WEAPON) item.copy(weapon = gear) else item.copy(outfit = gear)
+                    } else item
+                }
+            )
+        }
+        return true
+    }
+
+    fun sendToWasteland(survivorId: String, medGelToPack: Int = 2, radFlushToPack: Int = 1): Boolean {
+        val s = liveState
+        val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
+        if (sv.state == SurvivorState.EXPLORING || sv.state == SurvivorState.WAITING_AT_GATE) return false
+        val med = min(medGelToPack, s.medGel)
+        val rad = min(radFlushToPack, s.radFlush)
+        sound.playBuild()
+        val exp = WastelandExpedition(
+            id = "exp_${UUID.randomUUID().toString().take(6)}",
+            survivorId = survivorId,
+            medGelCount = med,
+            radFlushCount = rad,
+            logs = listOf(ExpeditionLogEntry(0, "${sv.name} stepped past the Blast Gate into the red canyon."))
+        )
+        commitAction { cur ->
+            cur.copy(
+                medGel = cur.medGel - med,
+                radFlush = cur.radFlush - rad,
+                expeditions = cur.expeditions + exp,
+                survivors = cur.survivors.map {
+                    if (it.id == survivorId) it.copy(assignedRoomId = null, state = SurvivorState.EXPLORING) else it
+                },
+                objectives = advanceObjectives(cur.objectives, ObjectiveKind.SEND_EXPEDITION, 1)
+            )
+        }
+        showBanner("${sv.name} departed on a Wasteland Expedition!")
+        return true
+    }
+
+    fun recallExpedition(expeditionId: String) {
+        sound.playClick()
+        commitAction { cur ->
+            cur.copy(
+                expeditions = cur.expeditions.map { exp ->
+                    if (exp.id == expeditionId && !exp.returning) {
+                        val returnSec = (exp.elapsedSeconds * 0.35f).coerceIn(8f, 120f)
+                        exp.copy(
+                            returning = true,
+                            returnSecondsRemaining = returnSec,
+                            logs = (exp.logs + ExpeditionLogEntry((exp.elapsedSeconds / 60f).toInt(), "Heading back to the Blast Gate.")).takeLast(18)
+                        )
+                    } else exp
+                }
+            )
+        }
+    }
+
+    fun collectExpedition(expeditionId: String): Boolean {
+        val s = liveState
+        val exp = s.expeditions.firstOrNull { it.id == expeditionId } ?: return false
+        if (!exp.returning || exp.returnSecondsRemaining > 0.5f) return false
+        sound.playLevelUp()
+        val gateId = s.rooms.firstOrNull { it.type == RoomType.BLAST_GATE }?.id
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap + exp.foundScrap,
+                alloy = cur.alloy + exp.foundAlloy,
+                techParts = cur.techParts + exp.foundTech,
+                medGel = (cur.medGel + exp.medGelCount).coerceAtMost(cur.maxMedGel),
+                radFlush = (cur.radFlush + exp.radFlushCount).coerceAtMost(cur.maxRadFlush),
+                inventory = cur.inventory + exp.foundGear,
+                expeditions = cur.expeditions.filterNot { it.id == expeditionId },
+                survivors = cur.survivors.map {
+                    if (it.id == exp.survivorId) it.copy(
+                        state = SurvivorState.WALKING,
+                        assignedRoomId = gateId,
+                        worldX = 0.2f,
+                        worldFloor = 0f,
+                        xp = it.xp + 45f
+                    ) else it
+                }
+            )
+        }
+        showBanner("Expedition collected: +${exp.foundScrap} Scrap, +${exp.foundAlloy} Alloy, ${exp.foundGear.size} Gear!")
+        return true
+    }
+
+    fun craftRecipe(recipe: CraftRecipe): Boolean {
+        val s = liveState
+        if (s.scrap < recipe.costScrap || s.alloy < recipe.costAlloy || s.techParts < recipe.costTech) return false
+        sound.playBuild()
+        val item = GearItem(
+            id = UUID.randomUUID().toString().take(8),
+            templateId = recipe.templateId,
+            name = recipe.name,
+            kind = recipe.kind,
+            rarity = recipe.rarity,
+            minDamage = recipe.minDamage,
+            maxDamage = recipe.maxDamage,
+            statBonuses = recipe.statBonuses,
+            outfitColorHex = recipe.outfitColorHex,
+            scrapValue = recipe.costScrap / 2
+        )
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap - recipe.costScrap,
+                alloy = cur.alloy - recipe.costAlloy,
+                techParts = cur.techParts - recipe.costTech,
+                inventory = cur.inventory + item,
+                objectives = advanceObjectives(cur.objectives, ObjectiveKind.CRAFT_ITEM, 1)
+            )
+        }
+        showBanner("Crafted ${item.name}!")
+        return true
+    }
+
+    fun unlockTech(node: TechNode): Boolean {
+        val s = liveState
+        if (node.id in s.unlockedTechIds) return false
+        if (s.scrap < node.costScrap || s.techParts < node.costTech || s.alloy < node.costAlloy) return false
+        sound.playLevelUp()
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap - node.costScrap,
+                techParts = cur.techParts - node.costTech,
+                alloy = cur.alloy - node.costAlloy,
+                unlockedTechIds = cur.unlockedTechIds + node.id
+            )
+        }
+        showBanner("Directive Unlocked: ${node.title}!")
+        return true
+    }
+
+    fun claimObjective(objectiveId: String): Boolean {
+        val s = liveState
+        val obj = s.objectives.firstOrNull { it.id == objectiveId } ?: return false
+        if (!obj.completed || obj.claimed) return false
+        sound.playLevelUp()
+        val replacement = generateNextObjective(obj.kind)
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap + obj.rewardScrap,
+                supplyCrates = cur.supplyCrates + if (obj.rewardCrate) 1 else 0,
+                objectives = cur.objectives.map { if (it.id == objectiveId) replacement else it }
+            )
+        }
+        showBanner("Objective Claimed! +${obj.rewardScrap} Scrap${if (obj.rewardCrate) " + 1 Supply Crate" else ""}")
+        return true
+    }
+
+    fun openSupplyCrate(): List<CrateRewardCard>? {
+        val s = liveState
+        if (s.supplyCrates <= 0) return null
+        sound.playCrate()
+        val cards = mutableListOf<CrateRewardCard>()
+        var scrapAdd = 0
+        var alloyAdd = 0
+        var techAdd = 0
+        val newGear = mutableListOf<GearItem>()
+        var newLegendary: Survivor? = null
+
+        // Card 1: Scrap bundle
+        val sc = rng.nextInt(160, 320)
+        scrapAdd += sc
+        cards += CrateRewardCard("+$sc Scrap", "Bunker Currency", ItemRarity.COMMON)
+
+        // Card 2: Materials
+        val al = rng.nextInt(8, 16)
+        val tc = rng.nextInt(3, 7)
+        alloyAdd += al
+        techAdd += tc
+        cards += CrateRewardCard("+$al Alloy & +$tc Tech", "Workshop Parts", ItemRarity.RARE)
+
+        // Card 3: Rare or Epic Gear
+        val g1Rarity = if (rng.nextFloat() < 0.35f) ItemRarity.EPIC else ItemRarity.RARE
+        val g1 = GameCatalog.randomGear(g1Rarity, rng)
+        newGear += g1
+        cards += CrateRewardCard(g1.name, "${g1.rarity.label} ${g1.kind.name}", g1.rarity)
+
+        // Card 4: Guaranteed High-Tier (Epic/Legendary Gear or Legendary Survivor!)
+        if (s.activeSurvivors.size < s.maxPopulation && rng.nextFloat() < 0.45f) {
+            val hero = GameCatalog.generateSurvivor(rng, legendary = true, waitingAtGate = true)
+            newLegendary = hero
+            cards += CrateRewardCard(hero.name, "Elite Recruit (Lvl ${hero.level})", ItemRarity.LEGENDARY)
+        } else {
+            val g2Rarity = if (rng.nextFloat() < 0.4f) ItemRarity.LEGENDARY else ItemRarity.EPIC
+            val g2 = GameCatalog.randomGear(g2Rarity, rng)
+            newGear += g2
+            cards += CrateRewardCard(g2.name, "${g2.rarity.label} ${g2.kind.name}", g2.rarity)
+        }
+
+        commitAction { cur ->
+            cur.copy(
+                supplyCrates = cur.supplyCrates - 1,
+                scrap = cur.scrap + scrapAdd,
+                alloy = cur.alloy + alloyAdd,
+                techParts = cur.techParts + techAdd,
+                inventory = cur.inventory + newGear,
+                survivors = if (newLegendary != null) cur.survivors + newLegendary else cur.survivors
+            )
+        }
+        return cards
+    }
+
+    fun repairRoom(roomId: String): Boolean {
+        val s = liveState
+        val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
+        if (!room.needsRepair) return false
+        val cost = room.repairCost()
+        if (s.scrap < cost) {
+            showBanner("Need $cost Scrap for instant repair (crew also repairs free over time!).")
+            return false
+        }
+        sound.playBuild()
+        commitAction { cur ->
+            cur.copy(
+                scrap = cur.scrap - cost,
+                rooms = cur.rooms.map { if (it.id == roomId) it.copy(integrity = 100f) else it }
+            )
+        }
+        pushFloat("REPAIRED 100%", room.startCol + room.width * 0.5f, room.floor.toFloat(), 0xFF22C55E)
+        return true
+    }
+
+    fun appointDirector(survivorId: String) {
+        sound.playLevelUp()
+        commitAction { cur ->
+            cur.copy(
+                survivors = cur.survivors.map { sv ->
+                    when {
+                        sv.id == survivorId -> sv.copy(rank = CommandRank.DIRECTOR, speechBubble = "Taking command!", speechTimer = 2.6f)
+                        sv.rank == CommandRank.DIRECTOR -> sv.copy(rank = CommandRank.OPERATIVE, ledDepartment = null)
+                        else -> sv
+                    }
+                }
+            )
+        }
+        val name = liveState.survivors.firstOrNull { it.id == survivorId }?.name ?: "Leader"
+        showBanner("$name appointed Citadel Director!")
+    }
+
+    fun appointDeputy(survivorId: String) {
+        sound.playLevelUp()
+        commitAction { cur ->
+            cur.copy(
+                survivors = cur.survivors.map { sv ->
+                    when {
+                        sv.id == survivorId -> sv.copy(rank = CommandRank.DEPUTY, speechBubble = "Deputy ready!", speechTimer = 2.4f)
+                        sv.rank == CommandRank.DEPUTY -> sv.copy(rank = CommandRank.OPERATIVE, ledDepartment = null)
+                        else -> sv
+                    }
+                }
+            )
+        }
+        val name = liveState.survivors.firstOrNull { it.id == survivorId }?.name ?: "Leader"
+        showBanner("$name appointed Deputy Director!")
+    }
+
+    fun appointDeptChief(survivorId: String, dept: Department) {
+        sound.playCollect()
+        commitAction { cur ->
+            cur.copy(
+                survivors = cur.survivors.map { sv ->
+                    when {
+                        sv.id == survivorId -> sv.copy(
+                            rank = if (sv.rank == CommandRank.DIRECTOR || sv.rank == CommandRank.DEPUTY) sv.rank else CommandRank.DEPT_CHIEF,
+                            ledDepartment = dept,
+                            speechBubble = "Leading ${dept.shortTitle}!",
+                            speechTimer = 2.4f
+                        )
+                        sv.rank == CommandRank.DEPT_CHIEF && sv.ledDepartment == dept -> sv.copy(rank = CommandRank.OPERATIVE, ledDepartment = null)
+                        else -> sv
+                    }
+                }
+            )
+        }
+        val name = liveState.survivors.firstOrNull { it.id == survivorId }?.name ?: "Leader"
+        showBanner("$name appointed Chief of ${dept.title}!")
+    }
+
+    fun toggleAutoSustain() {
+        sound.playClick()
+        commitAction { cur -> cur.copy(autoSustainEnabled = !cur.autoSustainEnabled) }
+    }
+
+    fun toggleSound() {
+        commitAction { cur ->
+            val next = !cur.soundEnabled
+            sound.enabled = next
+            cur.copy(soundEnabled = next)
+        }
+    }
+
+    fun toggleAutoAcceptAway() {
+        sound.playClick()
+        commitAction { cur -> cur.copy(autoAcceptAway = !cur.autoAcceptAway) }
+    }
+
+    fun toggleAutoCollectAway() {
+        sound.playClick()
+        commitAction { cur -> cur.copy(autoCollectAway = !cur.autoCollectAway) }
+    }
+
+    fun resetBunker() {
+        saveManager.clear()
+        val fresh = recalculateCaps(GameCatalog.createNewBunker(rng))
+        liveState = fresh
+        _state.value = fresh
+        saveManager.save(fresh)
+        showBanner("New Bunker Initialized: ${fresh.bunkerCode}")
+    }
+
+    private fun advanceObjectives(
+        list: List<BunkerObjective>,
+        kind: ObjectiveKind,
+        amount: Int
+    ): List<BunkerObjective> = list.map { obj ->
+        if (obj.kind == kind && !obj.completed) {
+            obj.copy(progress = (obj.progress + amount).coerceAtMost(obj.target))
+        } else obj
+    }
+
+    private fun generateNextObjective(previousKind: ObjectiveKind): BunkerObjective {
+        val pool = ObjectiveKind.entries.filter { it != previousKind }
+        val kind = pool.random(rng)
+        val id = "obj_${UUID.randomUUID().toString().take(6)}"
+        return when (kind) {
+            ObjectiveKind.COLLECT_POWER -> BunkerObjective(id, kind, "Harvest Power 4 times", 4, rewardScrap = 180)
+            ObjectiveKind.COLLECT_WATER -> BunkerObjective(id, kind, "Purify Water 4 times", 4, rewardScrap = 180)
+            ObjectiveKind.COLLECT_FOOD -> BunkerObjective(id, kind, "Harvest Aero-Farm 4 times", 4, rewardScrap = 180)
+            ObjectiveKind.RUSH_SUCCESS -> BunkerObjective(id, kind, "Succeed at 2 Room Rushes", 2, rewardScrap = 240, rewardCrate = true)
+            ObjectiveKind.BUILD_ROOM -> BunkerObjective(id, kind, "Construct 1 Bunker Room", 1, rewardScrap = 200)
+            ObjectiveKind.UPGRADE_ROOM -> BunkerObjective(id, kind, "Upgrade any Room", 1, rewardScrap = 260, rewardCrate = true)
+            ObjectiveKind.SEND_EXPEDITION -> BunkerObjective(id, kind, "Send 1 Wasteland Expedition", 1, rewardScrap = 210)
+            ObjectiveKind.RESOLVE_INCIDENT -> BunkerObjective(id, kind, "Resolve 1 Bunker Incident", 1, rewardScrap = 250, rewardCrate = true)
+            ObjectiveKind.CRAFT_ITEM -> BunkerObjective(id, kind, "Craft 1 Gear Item", 1, rewardScrap = 230)
+        }
+    }
+
+    private fun recalculateCaps(s: BunkerState): BunkerState {
+        val vaultBonus = s.rooms.filter { it.type == RoomType.STORAGE_VAULT }.sumOf { it.width * it.level * 45 }
+        val powerCap = 120f + vaultBonus + s.rooms.filter { it.type == RoomType.POWER_TURBINE || it.type == RoomType.GEO_REACTOR }
+            .sumOf { it.width * (55 + it.level * 25) }
+        val waterCap = 110f + vaultBonus + s.rooms.filter { it.type == RoomType.WATER_PURIFIER }
+            .sumOf { it.width * (50 + it.level * 20) }
+        val foodCap = 110f + vaultBonus + s.rooms.filter { it.type == RoomType.HYDRO_FARM }
+            .sumOf { it.width * (50 + it.level * 20) }
+        val o2Cap = 120f + vaultBonus + s.rooms.filter { it.type == RoomType.ATMO_SCRUBBER }
+            .sumOf { it.width * (55 + it.level * 20) }
+        val medCap = 10 + s.rooms.filter { it.type == RoomType.MED_BAY }.sumOf { it.width * (4 + it.level * 2) }
+        val radCap = 10 + s.rooms.filter { it.type == RoomType.BIO_LAB }.sumOf { it.width * (4 + it.level * 2) }
+        return s.copy(
+            maxPower = powerCap,
+            maxWater = waterCap,
+            maxFood = foodCap,
+            maxOxygen = o2Cap,
+            maxMedGel = medCap,
+            maxRadFlush = radCap
+        )
+    }
+}
