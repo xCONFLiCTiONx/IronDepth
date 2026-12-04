@@ -1127,19 +1127,12 @@ private fun DrawScope.drawSurvivorCharacter(
     val isWorking = sv.state == SurvivorState.WORKING || sv.state == SurvivorState.REPAIRING
     val isIdleWaiting = sv.state == SurvivorState.IDLE_WAITING
 
-    val workPulse = sin(animTime * 7.2f + sv.worldX * 3.1f)
     val bob = when {
-        isCryo -> 0f
-        isWalking -> abs(sin(sv.animPhase)) * 3.0f * density
-        isWorking -> abs(workPulse) * 1.8f * density
-        isIdleWaiting -> sin(animTime * 2.2f + sv.worldX) * 0.6f * density
-        else -> sin(sv.animPhase * 0.8f) * 0.9f * density
+        isWalking -> abs(sin(sv.animPhase)) * 2.4f * density
+        else -> 0f
     }
     val tiltDeg = when {
-        isCryo -> 0f
-        isWalking -> sin(sv.animPhase) * 4.2f
-        isWorking -> (if (sv.facingRight) 1f else -1f) * (3.5f + workPulse * 3.0f)
-        isIdleWaiting -> sin(animTime * 1.7f + sv.worldX) * 1.8f
+        isWalking -> sin(sv.animPhase) * 3.0f
         else -> 0f
     }
     val y = footY - bob
@@ -1257,16 +1250,55 @@ private fun DrawScope.drawSurvivorCharacter(
         badgePaint.color = android.graphics.Color.parseColor("#121214")
     }
 
-    // Idle / Overflow waiting indicator ("?" looking for an assignment)
-    if (isIdleWaiting && !isWaiting && sv.speechBubble == null && !sv.pendingLevelUp) {
-        val bobQ = sin(animTime * 4f + sv.worldX) * 2f * density
-        val qy = y - charH - 14f * density + bobQ
-        drawCircle(Color(0xFF18181B).copy(alpha = 0.9f), 7.5f * density, Offset(cx, qy))
-        drawCircle(Color(0xFFFAAD3F), 7.5f * density, Offset(cx, qy), style = Stroke(1.4f * density))
-        badgePaint.textSize = 9f * density
-        badgePaint.color = android.graphics.Color.parseColor("#FAAD3F")
-        drawContext.canvas.nativeCanvas.drawText("?", cx, qy + 3.2f * density, badgePaint)
-        badgePaint.color = android.graphics.Color.parseColor("#121214")
+    // Compact status popup bubble above each survivor's head (Green = working action, Yellow = waiting)
+    if (!isWaiting && !isCryo && !isWalking && sv.state != SurvivorState.RIDING_ELEVATOR && sv.speechBubble == null) {
+        val statusPair: Pair<String, Int>? = when (sv.state) {
+            SurvivorState.REPAIRING -> "Repairing" to android.graphics.Color.parseColor("#4ADE80")
+            SurvivorState.FIGHTING -> "Fighting" to android.graphics.Color.parseColor("#EF4444")
+            SurvivorState.IDLE_WAITING -> "Waiting" to android.graphics.Color.parseColor("#FACC15")
+            SurvivorState.WORKING -> {
+                val actionText = when (roomType) {
+                    RoomType.POWER_TURBINE -> "Powering"
+                    RoomType.GEO_REACTOR -> "Reactor"
+                    RoomType.WATER_PURIFIER -> "Filtering"
+                    RoomType.HYDRO_FARM -> "Cooking"
+                    RoomType.ATMO_SCRUBBER -> "Scrubbing"
+                    RoomType.MED_BAY -> "Med-Gel"
+                    RoomType.BIO_LAB -> "Research"
+                    RoomType.FORGE_WORKSHOP -> "Forging"
+                    RoomType.COMMS_ARRAY -> "Scanning"
+                    RoomType.BLAST_GATE -> "Guarding"
+                    RoomType.STORAGE_VAULT -> "Sorting"
+                    else -> "On Duty"
+                }
+                actionText to android.graphics.Color.parseColor("#4ADE80")
+            }
+            else -> null
+        }
+        if (statusPair != null) {
+            val (txt, textColorInt) = statusPair
+            val bubbleW = (txt.length * 4.3f + 10f) * density
+            val bubbleH = 11.5f * density
+            val bx = cx - bubbleW * 0.5f
+            val by = y - charH - (if (sv.rank != CommandRank.OPERATIVE) 24f else 15f) * density
+            drawRoundRect(
+                color = Color(0xFF0E0F13).copy(alpha = 0.88f),
+                topLeft = Offset(bx, by),
+                size = Size(bubbleW, bubbleH),
+                cornerRadius = CornerRadius(4.5f * density)
+            )
+            drawRoundRect(
+                color = Color(textColorInt).copy(alpha = 0.72f),
+                topLeft = Offset(bx, by),
+                size = Size(bubbleW, bubbleH),
+                cornerRadius = CornerRadius(4.5f * density),
+                style = Stroke(0.9f * density)
+            )
+            badgePaint.textSize = 7.2f * density
+            badgePaint.color = textColorInt
+            drawContext.canvas.nativeCanvas.drawText(txt, cx, by + 8.3f * density, badgePaint)
+            badgePaint.color = android.graphics.Color.parseColor("#121214")
+        }
     }
 
     // Combat muzzle flash when fighting

@@ -627,9 +627,6 @@ class BunkerEngine(
                 speechTimer = 3.2f
                 pushFloat("${sv.name.substringBefore(" ")} -> CRYOSLEEP", wx, wf, 0xFF38BDF8)
                 showBanner("${sv.name} entered emergency Cryosleep! Revive them in Crew Manager.")
-            } else if (st == SurvivorState.IDLE_WAITING && speech == null && rng.nextFloat() < dt * 0.06f) {
-                speech = listOf("Assign me?", "Need a station!", "Standing by...", "Got a job for me?").random(rng)
-                speechTimer = 2.6f
             }
 
             // Morale drift
