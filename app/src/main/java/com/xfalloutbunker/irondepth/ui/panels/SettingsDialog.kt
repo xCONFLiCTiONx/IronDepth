@@ -37,9 +37,12 @@ fun SettingsDialog(
     onDismiss: () -> Unit
 ) {
     var confirmReset by remember { mutableStateOf(false) }
-    val initialCfg = remember { cloudSync.getConfig() }
+    val initialCfg = remember { cloudSync.loadConfig() }
     var serverUrl by remember { mutableStateOf(initialCfg.serverUrl) }
     var profileId by remember { mutableStateOf(initialCfg.profileId) }
+    fun persistSyncConfig(url: String = serverUrl, profile: String = profileId) {
+        cloudSync.saveConfig(initialCfg.copy(serverUrl = url, profileId = profile))
+    }
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var syncError by remember { mutableStateOf(false) }
     var showForceUpload by remember { mutableStateOf(false) }
@@ -78,7 +81,7 @@ fun SettingsDialog(
                     value = serverUrl,
                     onValueChange = {
                         serverUrl = it
-                        cloudSync.saveConfig(it, profileId)
+                        persistSyncConfig(url = it)
                     },
                     label = { Text("Sync Server URL", fontSize = 11.sp) },
                     placeholder = { Text("https://irondepth.xserver.local", fontSize = 11.sp, color = IronColors.TextSubtle) },
@@ -98,7 +101,7 @@ fun SettingsDialog(
                     value = profileId,
                     onValueChange = {
                         profileId = it
-                        cloudSync.saveConfig(serverUrl, it)
+                        persistSyncConfig(profile = it)
                     },
                     label = { Text("Profile ID", fontSize = 11.sp) },
                     singleLine = true,
@@ -122,7 +125,7 @@ fun SettingsDialog(
                         textColor = IronColors.TextPrimary,
                         enabled = !syncing,
                         onClick = {
-                            cloudSync.saveConfig(serverUrl, profileId)
+                            persistSyncConfig()
                             syncing = true
                             showForceUpload = false
                             scope.launch {
@@ -142,7 +145,7 @@ fun SettingsDialog(
                         textColor = IronColors.Bg,
                         enabled = !syncing,
                         onClick = {
-                            cloudSync.saveConfig(serverUrl, profileId)
+                            persistSyncConfig()
                             onSaveNow()
                             syncing = true
                             showForceUpload = false
@@ -167,7 +170,7 @@ fun SettingsDialog(
                         textColor = IronColors.Water,
                         enabled = !syncing,
                         onClick = {
-                            cloudSync.saveConfig(serverUrl, profileId)
+                            persistSyncConfig()
                             syncing = true
                             showForceUpload = false
                             scope.launch {

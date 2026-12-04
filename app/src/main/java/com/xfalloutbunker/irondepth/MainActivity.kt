@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         if (::engine.isInitialized) {
             engine.saveNow()
             if (::syncManager.isInitialized) {
-                val cfg = syncManager.getConfig()
+                val cfg = syncManager.loadConfig()
                 if (cfg.serverUrl.isNotBlank()) {
                     val snapshot = engine.liveState
                     lifecycleScope.launch {
