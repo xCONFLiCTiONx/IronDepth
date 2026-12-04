@@ -380,7 +380,7 @@ data class BunkerRoom(
         }
     val needsRepair: Boolean get() = integrity < 99.5f
 
-    fun rawFoodPerCycle(): Float = if (type == RoomType.HYDRO_FARM) 10f * width else 0f
+    fun rawFoodPerCycle(): Float = if (type == RoomType.HYDRO_FARM) 8f * width else 0f
 
     fun recommendedStatPerWorker(): Int = when (level) {
         1 -> 3
@@ -490,12 +490,12 @@ data class BunkerState(
     val bunkerCode: String = "CITADEL-09",
     val power: Float = 68f,
     val maxPower: Float = 140f,
-    val water: Float = 56f,
+    val water: Float = 62f,
     val maxWater: Float = 120f,
-    val food: Float = 48f,
+    val food: Float = 60f,
     val maxFood: Float = 120f,
-    val rawFood: Float = 18f,
-    val maxRawFood: Float = 80f,
+    val rawFood: Float = 26f,
+    val maxRawFood: Float = 90f,
     val oxygen: Float = 74f,
     val maxOxygen: Float = 130f,
     val scrap: Int = 210,
@@ -569,12 +569,17 @@ data class BunkerState(
     val cryosleepSurvivors: List<Survivor>
         get() = activeSurvivors.filter { it.state == SurvivorState.CRYOSLEEP }
 
+    val inBunkerAwakeSurvivors: List<Survivor>
+        get() = activeSurvivors.filter {
+            it.state != SurvivorState.CRYOSLEEP && it.state != SurvivorState.EXPLORING
+        }
+
     val foodDemandPerSec: Float
-        get() = awakeSurvivors.size * 0.26f
+        get() = inBunkerAwakeSurvivors.size * 0.11f
 
     val waterDemandPerSec: Float
-        get() = awakeSurvivors.size * 0.28f
+        get() = inBunkerAwakeSurvivors.size * 0.12f
 
     val oxygenDemandPerSec: Float
-        get() = awakeSurvivors.size * 0.19f + rooms.count { it.incident?.type == IncidentType.FIRE } * 1.1f
+        get() = inBunkerAwakeSurvivors.size * 0.09f + rooms.count { it.incident?.type == IncidentType.FIRE } * 1.1f
 }

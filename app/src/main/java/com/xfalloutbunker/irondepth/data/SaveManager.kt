@@ -322,12 +322,16 @@ class SaveManager(context: Context) {
         else if (remainingExpeditions.isNotEmpty()) lines += "${remainingExpeditions.size} expedition(s) progressed in the wasteland."
 
         // 5. Offline Survival Consumption & Emergency Cryosleep Protection (ZERO DEATHS!)
-        val awakeCount = survivors.count { it.state != SurvivorState.WAITING_AT_GATE && it.state != SurvivorState.CRYOSLEEP }
+        val awakeCount = survivors.count {
+            it.state != SurvivorState.WAITING_AT_GATE &&
+                it.state != SurvivorState.CRYOSLEEP &&
+                it.state != SurvivorState.EXPLORING
+        }
         if (awakeCount > 0 && elapsedSec >= 60f) {
             val offlineDrainSec = elapsedSec.coerceAtMost(3600f * 4f) * 0.12f
-            water = (water - awakeCount * 0.28f * offlineDrainSec).coerceIn(0f, state.maxWater)
-            food = (food - awakeCount * 0.26f * offlineDrainSec).coerceIn(0f, state.maxFood)
-            oxygen = (oxygen - awakeCount * 0.19f * offlineDrainSec).coerceIn(0f, state.maxOxygen)
+            water = (water - awakeCount * 0.12f * offlineDrainSec).coerceIn(0f, state.maxWater)
+            food = (food - awakeCount * 0.11f * offlineDrainSec).coerceIn(0f, state.maxFood)
+            oxygen = (oxygen - awakeCount * 0.09f * offlineDrainSec).coerceIn(0f, state.maxOxygen)
 
             if (elapsedSec >= 300f && (water <= 0.5f || food <= 0.5f || oxygen <= 0.5f)) {
                 var cryoCount = 0

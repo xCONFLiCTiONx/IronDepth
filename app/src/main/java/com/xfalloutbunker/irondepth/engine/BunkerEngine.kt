@@ -293,10 +293,10 @@ class BunkerEngine(
             val integrityMult = (0.55f + 0.45f * (integrity / 100f))
             if (incident == null && isPowered && !isKitchenClosed && workers.isNotEmpty() && isProducer(room.type)) {
                 val baseSpeed = when (room.type) {
-                    RoomType.POWER_TURBINE -> 0.022f
-                    RoomType.GEO_REACTOR -> 0.028f
-                    RoomType.WATER_PURIFIER -> 0.020f
-                    RoomType.HYDRO_FARM -> 0.021f
+                    RoomType.POWER_TURBINE -> 0.023f
+                    RoomType.GEO_REACTOR -> 0.030f
+                    RoomType.WATER_PURIFIER -> 0.022f
+                    RoomType.HYDRO_FARM -> 0.024f
                     RoomType.ATMO_SCRUBBER -> 0.022f
                     RoomType.MED_BAY -> 0.014f
                     RoomType.BIO_LAB -> 0.013f
@@ -823,26 +823,26 @@ class BunkerEngine(
 
                     if (exp.mission == ExpeditionMission.HUNT_GATHER) {
                         val huntSkill = (eff.agility + eff.optics + eff.vitality) / 3
-                        if (roll < 0.62f) {
-                            val rf = rng.nextInt(4, 9) + huntSkill
-                            val wt = if (rng.nextFloat() < 0.45f) rng.nextInt(2, 6) else 0
+                        if (roll < 0.68f) {
+                            val rf = rng.nextInt(5, 11) + huntSkill
+                            val wt = if (rng.nextFloat() < 0.50f) rng.nextInt(3, 7) else 0
                             rawFoodFound += rf
                             waterFound += wt
                             val wtText = if (wt > 0) ", +$wt Water" else ""
                             logs = (logs + ExpeditionLogEntry(mins, "Hunted & gathered +$rf Raw Food$wtText.", isLoot = true)).takeLast(18)
-                        } else if (roll < 0.84f) {
+                        } else if (roll < 0.88f) {
+                            val rf = rng.nextInt(3, 7)
                             val wt = rng.nextInt(4, 9) + eff.optics / 2
-                            val sc = rng.nextInt(8, 20)
+                            rawFoodFound += rf
                             waterFound += wt
-                            scrapFound += sc
-                            logs = (logs + ExpeditionLogEntry(mins, "Collected +$wt Water from dew traps & +$sc Scrap.", isLoot = true)).takeLast(18)
+                            logs = (logs + ExpeditionLogEntry(mins, "Foraged +$rf Raw Food & collected +$wt Water.", isLoot = true)).takeLast(18)
                         } else {
-                            val rf = rng.nextInt(2, 5)
+                            val rf = rng.nextInt(4, 7)
                             rawFoodFound += rf
                             val flavor = GameCatalog.huntingEncounters.random(rng)
                             logs = (logs + ExpeditionLogEntry(mins, "$flavor (+$rf Raw Food)")).takeLast(18)
                         }
-                        nextTimer = rng.nextInt(14, 22).toFloat()
+                        nextTimer = rng.nextInt(11, 17).toFloat()
                     } else {
                         val savvy = eff.savvy
                         if (roll < 0.20f + savvy * 0.018f) {
@@ -876,12 +876,12 @@ class BunkerEngine(
                     }
                 }
 
-                val patrolLimit = if (exp.mission == ExpeditionMission.HUNT_GATHER) 75f else 105f
+                val patrolLimit = if (exp.mission == ExpeditionMission.HUNT_GATHER) 55f else 105f
                 if (isAutoLoop && newElapsed >= patrolLimit) {
                     updatedExpeditions += exp.copy(
                         elapsedSeconds = newElapsed,
                         returning = true,
-                        returnSecondsRemaining = 14f,
+                        returnSecondsRemaining = if (exp.mission == ExpeditionMission.HUNT_GATHER) 10f else 14f,
                         nextEventTimer = nextTimer,
                         foundRawFood = rawFoodFound,
                         foundWater = waterFound,
@@ -1012,11 +1012,11 @@ class BunkerEngine(
 
     private fun computeRoomYield(room: BunkerRoom, hasRadCrops: Boolean): Float {
         val base = when (room.type) {
-            RoomType.POWER_TURBINE -> 22f
-            RoomType.GEO_REACTOR -> 48f
-            RoomType.WATER_PURIFIER -> 19f
-            RoomType.HYDRO_FARM -> 24f
-            RoomType.ATMO_SCRUBBER -> 21f
+            RoomType.POWER_TURBINE -> 24f
+            RoomType.GEO_REACTOR -> 50f
+            RoomType.WATER_PURIFIER -> 26f
+            RoomType.HYDRO_FARM -> 32f
+            RoomType.ATMO_SCRUBBER -> 24f
             else -> 14f
         }
         val cropBoost = if (hasRadCrops && (room.type == RoomType.HYDRO_FARM || room.type == RoomType.WATER_PURIFIER)) 1.25f else 1f
