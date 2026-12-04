@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.xfalloutbunker.irondepth.data.CloudSyncManager
 import com.xfalloutbunker.irondepth.data.RoomType
 import com.xfalloutbunker.irondepth.engine.BunkerEngine
 import com.xfalloutbunker.irondepth.ui.hud.BottomActionDock
@@ -21,7 +22,8 @@ private enum class ActiveSheet {
 @Composable
 fun GameScreen(
     engine: BunkerEngine,
-    assets: BunkerAssetCache
+    assets: BunkerAssetCache,
+    syncManager: CloudSyncManager
 ) {
     val state by engine.state.collectAsState()
     val bannerMessage by engine.bannerMessage.collectAsState()
@@ -249,9 +251,11 @@ fun GameScreen(
             )
             ActiveSheet.SETTINGS -> SettingsDialog(
                 state = state,
+                cloudSync = syncManager,
                 onToggleSound = { engine.toggleSound() },
                 onToggleAutoAcceptAway = { engine.toggleAutoAcceptAway() },
                 onToggleAutoCollectAway = { engine.toggleAutoCollectAway() },
+                onApplyCloudState = { engine.applyImportedState(it) },
                 onSaveNow = { engine.saveNow() },
                 onResetBunker = { engine.resetBunker() },
                 onDismiss = { activeSheet = ActiveSheet.NONE }

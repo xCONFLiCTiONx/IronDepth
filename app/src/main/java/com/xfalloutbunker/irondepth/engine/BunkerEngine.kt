@@ -1504,6 +1504,23 @@ class BunkerEngine(
         commitAction { cur -> cur.copy(autoCollectAway = !cur.autoCollectAway) }
     }
 
+    fun applyCloudState(downloaded: BunkerState) {
+        val recalc = recalculateCaps(downloaded)
+        liveState = recalc
+        _state.value = recalc
+        saveManager.save(recalc)
+        sound.playLevelUp()
+        showBanner("Cloud save restored (${recalc.bunkerCode})!")
+    }
+
+    fun applyImportedState(imported: BunkerState) {
+        val recalc = recalculateCaps(imported)
+        liveState = recalc
+        _state.value = recalc
+        saveManager.save(recalc)
+        showBanner("Cloud save loaded from xServer!")
+    }
+
     fun resetBunker() {
         saveManager.clear()
         val fresh = recalculateCaps(GameCatalog.createNewBunker(rng))

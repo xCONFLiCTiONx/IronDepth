@@ -4,7 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -12,130 +16,296 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xfalloutbunker.irondepth.data.BunkerState
-import com.xfalloutbunker.irondepth.data.OfflineReport
+import com.xfalloutbunker.irondepth.data.*
 import com.xfalloutbunker.irondepth.ui.theme.IronColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsDialog(
     state: BunkerState,
+    cloudSync: CloudSyncManager,
     onToggleSound: () -> Unit,
     onToggleAutoAcceptAway: () -> Unit,
     onToggleAutoCollectAway: () -> Unit,
+    onApplyCloudState: (BunkerState) -> Unit,
     onSaveNow: () -> Unit,
     onResetBunker: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var confirmReset by remember { mutableStateOf(false) }
+    val initialCfg = remember { cloudSync.getConfig() }
+    var serverUrl by remember { mutableStateOf(initialCfg.serverUrl) }
+    var profileId by remember { mutableStateOf(initialCfg.profileId) }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
+    var syncError by remember { mutableStateOf(false) }
+    var showForceUpload by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     PanelScaffold(
         title = "IRONDEPTH COMMAND MENU",
         subtitle = "${state.bunkerCode}  •  Playtime ${(state.totalPlaySeconds / 60f).toInt()}m  •  Incidents Cleared: ${state.incidentsResolved}",
         onDismiss = onDismiss
     ) {
-        Text(
-            text = "Controls: Hold any survivor briefly & drag them into another room (or left to the Wasteland to explore). Drag background to pan, pinch to zoom, tap glowing badges to harvest.",
-            color = IronColors.TextMuted,
-            fontSize = 11.sp
-        )
-
-        // Away-Only Offline Progress Settings (never runs in background, never auto while playing)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(IronColors.Surface)
-                .border(1.dp, IronColors.Border, RoundedCornerShape(12.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .heightIn(max = 440.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "WHILE AWAY (OFFLINE ONLY — ZERO BACKGROUND DRAIN)",
-                color = IronColors.Accent,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Text(
-                text = "Disabled while actively playing. Applied only from elapsed time when you return to the bunker.",
-                color = IronColors.TextSubtle,
-                fontSize = 10.sp
-            )
+            // xServer Save Sync Section (user-configurable endpoint — no hardcoded personal URLs)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(IronColors.Surface)
+                    .border(1.dp, IronColors.Border, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Text(
+                    text = "XSERVER CLOUD SAVE SYNC",
+                    color = IronColors.Accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = {
+                        serverUrl = it
+                        cloudSync.saveConfig(it, profileId)
+                    },
+                    label = { Text("Sync Server URL", fontSize = 11.sp) },
+                    placeholder = { Text("https://irondepth.xserver.local", fontSize = 11.sp, color = IronColors.TextSubtle) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = IronColors.TextPrimary, fontSize = 12.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = IronColors.Accent,
+                        unfocusedBorderColor = IronColors.Border,
+                        focusedLabelColor = IronColors.Accent,
+                        unfocusedLabelColor = IronColors.TextMuted,
+                        focusedContainerColor = IronColors.Bg,
+                        unfocusedContainerColor = IronColors.Bg
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = profileId,
+                    onValueChange = {
+                        profileId = it
+                        cloudSync.saveConfig(serverUrl, it)
+                    },
+                    label = { Text("Profile ID", fontSize = 11.sp) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = IronColors.TextPrimary, fontSize = 12.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = IronColors.Accent,
+                        unfocusedBorderColor = IronColors.Border,
+                        focusedLabelColor = IronColors.Accent,
+                        unfocusedLabelColor = IronColors.TextMuted,
+                        focusedContainerColor = IronColors.Bg,
+                        unfocusedContainerColor = IronColors.Bg
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            AwayToggleRow(
-                title = "Auto-Accept Wanderers While Away",
-                subtitle = "Admits gate arrivals into open rooms matching their best stat.",
-                checked = state.autoAcceptAway,
-                onToggle = onToggleAutoAcceptAway
-            )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ActionButton(
+                        label = "TEST",
+                        bg = IronColors.Raised,
+                        border = IronColors.Border,
+                        textColor = IronColors.TextPrimary,
+                        enabled = !syncing,
+                        onClick = {
+                            cloudSync.saveConfig(serverUrl, profileId)
+                            syncing = true
+                            showForceUpload = false
+                            scope.launch {
+                                when (val res = cloudSync.testConnection()) {
+                                    is SyncResult.Success -> { syncStatus = res.message; syncError = false }
+                                    is SyncResult.Error -> { syncStatus = res.message; syncError = true }
+                                }
+                                syncing = false
+                            }
+                        },
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    ActionButton(
+                        label = if (syncing) "..." else "UPLOAD",
+                        bg = IronColors.Accent,
+                        border = IronColors.Accent,
+                        textColor = IronColors.Bg,
+                        enabled = !syncing,
+                        onClick = {
+                            cloudSync.saveConfig(serverUrl, profileId)
+                            onSaveNow()
+                            syncing = true
+                            showForceUpload = false
+                            scope.launch {
+                                when (val res = cloudSync.uploadSave(state, force = false)) {
+                                    is SyncResult.Success -> { syncStatus = res.message; syncError = false }
+                                    is SyncResult.Error -> {
+                                        syncStatus = res.message
+                                        syncError = true
+                                        showForceUpload = res.isConflict
+                                    }
+                                }
+                                syncing = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ActionButton(
+                        label = if (syncing) "..." else "DOWNLOAD",
+                        bg = IronColors.WaterContainer,
+                        border = IronColors.Water,
+                        textColor = IronColors.Water,
+                        enabled = !syncing,
+                        onClick = {
+                            cloudSync.saveConfig(serverUrl, profileId)
+                            syncing = true
+                            showForceUpload = false
+                            scope.launch {
+                                when (val res = cloudSync.downloadSave()) {
+                                    is SyncResult.Success -> {
+                                        syncStatus = res.message
+                                        syncError = false
+                                        res.downloadedState?.let { onApplyCloudState(it) }
+                                    }
+                                    is SyncResult.Error -> { syncStatus = res.message; syncError = true }
+                                }
+                                syncing = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-            AwayToggleRow(
-                title = "Auto-Collect & Level-Up While Away",
-                subtitle = "Harvests offline production, level-ups, and returning scouts on return.",
-                checked = state.autoCollectAway,
-                onToggle = onToggleAutoCollectAway
-            )
-        }
+                if (showForceUpload) {
+                    ActionButton(
+                        label = "FORCE UPLOAD (OVERWRITE SERVER)",
+                        bg = IronColors.DangerContainer,
+                        border = IronColors.Danger,
+                        textColor = IronColors.Danger,
+                        enabled = !syncing,
+                        onClick = {
+                            syncing = true
+                            showForceUpload = false
+                            scope.launch {
+                                when (val res = cloudSync.uploadSave(state, force = true)) {
+                                    is SyncResult.Success -> { syncStatus = res.message; syncError = false }
+                                    is SyncResult.Error -> { syncStatus = res.message; syncError = true }
+                                }
+                                syncing = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton(
-                label = if (state.soundEnabled) "SFX: ON" else "SFX: MUTED",
-                bg = IronColors.Surface,
-                border = IronColors.Border,
-                textColor = IronColors.TextPrimary,
-                enabled = true,
-                onClick = onToggleSound,
-                modifier = Modifier.weight(1f)
-            )
-            ActionButton(
-                label = "SAVE BUNKER",
-                bg = IronColors.AccentContainer,
-                border = IronColors.Accent,
-                textColor = IronColors.AccentBright,
-                enabled = true,
-                onClick = {
-                    onSaveNow()
-                    onDismiss()
-                },
-                modifier = Modifier.weight(1f)
-            )
-        }
+                if (syncStatus != null) {
+                    Text(
+                        text = syncStatus!!,
+                        color = if (syncError) IronColors.Danger else IronColors.Success,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
 
-        if (!confirmReset) {
-            ActionButton(
-                label = "START NEW BUNKER",
-                bg = IronColors.DangerContainer,
-                border = IronColors.Danger,
-                textColor = IronColors.Danger,
-                enabled = true,
-                onClick = { confirmReset = true },
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
+            // Away-Only Offline Progress Settings
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(IronColors.Surface)
+                    .border(1.dp, IronColors.Border, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "WHILE AWAY (OFFLINE ONLY — ZERO BACKGROUND DRAIN)",
+                    color = IronColors.Accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                AwayToggleRow(
+                    title = "Auto-Accept Wanderers While Away",
+                    subtitle = "Admits gate arrivals into open rooms matching their best stat.",
+                    checked = state.autoAcceptAway,
+                    onToggle = onToggleAutoAcceptAway
+                )
+                AwayToggleRow(
+                    title = "Auto-Collect & Level-Up While Away",
+                    subtitle = "Harvests offline production, level-ups, and returning scouts on return.",
+                    checked = state.autoCollectAway,
+                    onToggle = onToggleAutoCollectAway
+                )
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton(
-                    label = "CONFIRM RESET",
-                    bg = IronColors.Danger,
-                    border = IronColors.Danger,
-                    textColor = IronColors.Bg,
-                    enabled = true,
-                    onClick = {
-                        onResetBunker()
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ActionButton(
-                    label = "CANCEL",
+                    label = if (state.soundEnabled) "SFX: ON" else "SFX: MUTED",
                     bg = IronColors.Surface,
                     border = IronColors.Border,
                     textColor = IronColors.TextPrimary,
                     enabled = true,
-                    onClick = { confirmReset = false },
+                    onClick = onToggleSound,
                     modifier = Modifier.weight(1f)
                 )
+                ActionButton(
+                    label = "SAVE LOCAL",
+                    bg = IronColors.AccentContainer,
+                    border = IronColors.Accent,
+                    textColor = IronColors.AccentBright,
+                    enabled = true,
+                    onClick = {
+                        onSaveNow()
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (!confirmReset) {
+                ActionButton(
+                    label = "START NEW BUNKER",
+                    bg = IronColors.DangerContainer,
+                    border = IronColors.Danger,
+                    textColor = IronColors.Danger,
+                    enabled = true,
+                    onClick = { confirmReset = true },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(
+                        label = "CONFIRM RESET",
+                        bg = IronColors.Danger,
+                        border = IronColors.Danger,
+                        textColor = IronColors.Bg,
+                        enabled = true,
+                        onClick = {
+                            onResetBunker()
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ActionButton(
+                        label = "CANCEL",
+                        bg = IronColors.Surface,
+                        border = IronColors.Border,
+                        textColor = IronColors.TextPrimary,
+                        enabled = true,
+                        onClick = { confirmReset = false },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
