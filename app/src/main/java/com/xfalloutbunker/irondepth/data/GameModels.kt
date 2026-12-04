@@ -285,6 +285,24 @@ data class Survivor(
     }
 
     fun xpForNextLevel(): Float = 100f + level * 65f
+
+    fun trainCost(): Int = 45 + level * 20
+
+    fun spriteKey(): String = when {
+        rank == CommandRank.DIRECTOR -> "char_director"
+        ledDepartment == Department.ENERGY -> "char_engineer"
+        ledDepartment == Department.HYDRO -> "char_hydro"
+        ledDepartment == Department.AGRI -> "char_agri"
+        ledDepartment == Department.LIFE_SUPPORT -> "char_medic"
+        ledDepartment == Department.SECURITY_OPS -> "char_security"
+        else -> when ((id.hashCode() and 0x7FFFFFFF) % 5) {
+            0 -> "char_engineer"
+            1 -> "char_hydro"
+            2 -> "char_agri"
+            3 -> "char_security"
+            else -> "char_medic"
+        }
+    }
 }
 
 enum class IncidentType(val title: String, val iconLabel: String) {

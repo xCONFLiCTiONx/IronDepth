@@ -44,6 +44,7 @@ fun BunkerCanvas(
     onTapRock: (RockCell) -> Unit,
     onTapWaitingSurvivor: (Survivor) -> Unit,
     onTapLevelUpSurvivor: (Survivor) -> Unit,
+    onTapSurvivor: (Survivor) -> Unit,
     onDropSurvivorInRoom: (String, String) -> Unit,
     onDropSurvivorInWasteland: (String) -> Unit,
     onClearSelection: () -> Unit,
@@ -78,6 +79,7 @@ fun BunkerCanvas(
     val latestOnTapRock by rememberUpdatedState(onTapRock)
     val latestOnTapWaiting by rememberUpdatedState(onTapWaitingSurvivor)
     val latestOnTapLevelUp by rememberUpdatedState(onTapLevelUpSurvivor)
+    val latestOnTapSurvivor by rememberUpdatedState(onTapSurvivor)
     val latestOnDropInRoom by rememberUpdatedState(onDropSurvivorInRoom)
     val latestOnDropWasteland by rememberUpdatedState(onDropSurvivorInWasteland)
     val latestOnClear by rememberUpdatedState(onClearSelection)
@@ -139,15 +141,27 @@ fun BunkerCanvas(
             }
         }
 
-        // 2. Check level-up badges on survivors
-        for (sv in state.survivors) {
-            if (sv.pendingLevelUp && sv.state != SurvivorState.EXPLORING) {
+        // 2. Check direct tap on any survivor in the bunker (level up if ready, else open Person Inspector!)
+        if (latestBuildRoom == null) {
+            var tappedPerson: Survivor? = null
+            var bestDist = 26f * density
+            for (sv in state.survivors) {
+                if (sv.state == SurvivorState.EXPLORING || sv.state == SurvivorState.WAITING_AT_GATE) continue
                 val sx = leftMargin + sv.worldX * tileW
-                val sy = surfaceH + sv.worldFloor * floorH + floorH * 0.42f
-                if (abs(wx - sx) < 28f * density && abs(wy - sy) < 34f * density) {
-                    latestOnTapLevelUp(sv)
-                    return
+                val sy = surfaceH + sv.worldFloor * floorH + floorH - 30f * density
+                val d = hypot(wx - sx, wy - sy)
+                if (d < bestDist) {
+                    bestDist = d
+                    tappedPerson = sv
                 }
+            }
+            if (tappedPerson != null) {
+                if (tappedPerson.pendingLevelUp) {
+                    latestOnTapLevelUp(tappedPerson)
+                } else {
+                    latestOnTapSurvivor(tappedPerson)
+                }
+                return
             }
         }
 
@@ -473,16 +487,16 @@ fun BunkerCanvas(
             waitingList.forEachIndexed { idx, sv ->
                 if (sv.id == draggingSurvivorId) return@forEachIndexed
                 val sx = leftMargin - (44f + idx * 36f) * density
-                val sy = surfaceH + floorH - 10f * density
-                drawSurvivorCharacter(sv, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = true)
+                val sy = surfaceH + floorH - 8f * density
+                drawSurvivorCharacter(sv, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = true)
             }
 
             for (sv in state.survivors) {
                 if (sv.state == SurvivorState.EXPLORING || sv.state == SurvivorState.WAITING_AT_GATE) continue
                 if (sv.id == draggingSurvivorId) continue
                 val sx = leftMargin + sv.worldX * tileW
-                val sy = surfaceH + sv.worldFloor * floorH + floorH - 10f * density
-                drawSurvivorCharacter(sv, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
+                val sy = surfaceH + sv.worldFloor * floorH + floorH - 8f * density
+                drawSurvivorCharacter(sv, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
             }
 
             // Highlight target room or wasteland drop zone while dragging a survivor
@@ -545,12 +559,12 @@ fun BunkerCanvas(
         if (draggedSvScreen != null) {
             val sx = dragScreenPos.x
             val sy = dragScreenPos.y - 26f * density
-            drawCircle(Color(0xFFF38020).copy(alpha = 0.32f), radius = 26f * density, center = Offset(sx, sy - 18f * density))
-            drawCircle(Color(0xFFFAAD3F), radius = 26f * density, center = Offset(sx, sy - 18f * density), style = Stroke(2f * density))
-            drawSurvivorCharacter(draggedSvScreen, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
+            drawCircle(Color(0xFFF38020).copy(alpha = 0.28f), radius = 30f * density, center = Offset(sx, sy - 26f * density))
+            drawCircle(Color(0xFFFAAD3F), radius = 30f * density, center = Offset(sx, sy - 26f * density), style = Stroke(2f * density))
+            drawSurvivorCharacter(draggedSvScreen, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
             labelPaint.textSize = 11f * density
             labelPaint.color = android.graphics.Color.parseColor("#FAAD3F")
-            drawContext.canvas.nativeCanvas.drawText(draggedSvScreen.name, sx, sy - 50f * density, labelPaint)
+            drawContext.canvas.nativeCanvas.drawText(draggedSvScreen.name, sx, sy - 64f * density, labelPaint)
         }
     }
 }
@@ -1066,6 +1080,7 @@ private fun DrawScope.drawIncidentEffects(
 
 private fun DrawScope.drawSurvivorCharacter(
     sv: Survivor,
+    assets: BunkerAssetCache,
     cx: Float,
     footY: Float,
     animTime: Float,
@@ -1074,103 +1089,97 @@ private fun DrawScope.drawSurvivorCharacter(
     labelPaint: Paint,
     isWaiting: Boolean
 ) {
-    val walkSwing = if (sv.state == SurvivorState.WALKING) sin(sv.animPhase) * 4f * density else 0f
-    val bob = if (sv.state == SurvivorState.WALKING) abs(sin(sv.animPhase)) * 1.8f * density else sin(sv.animPhase) * 0.8f * density
+    val isWalking = sv.state == SurvivorState.WALKING
+    val bob = if (isWalking) abs(sin(sv.animPhase)) * 3.0f * density else sin(sv.animPhase * 0.8f) * 0.9f * density
+    val tiltDeg = if (isWalking) sin(sv.animPhase) * 4.2f else 0f
     val y = footY - bob
 
-    val outfitColor = Color(sv.outfit?.outfitColorHex ?: when (sv.rank) {
-        CommandRank.DIRECTOR -> 0xFFB45309
-        CommandRank.DEPUTY -> 0xFF9A3412
-        CommandRank.DEPT_CHIEF -> 0xFF1E3A5F
-        CommandRank.OPERATIVE -> 0xFF334155
-    })
-    val skinColor = Color(sv.skinToneHex)
-    val hairColor = Color(sv.hairColorHex)
-
-    // Ground shadow
-    drawOval(Color.Black.copy(alpha = 0.45f), Offset(cx - 9f * density, footY - 2f * density), Size(18f * density, 4.5f * density))
-    // Boots & articulated legs
-    drawLine(Color(0xFF18181B), Offset(cx - 3f * density, y - 11f * density), Offset(cx - 3.6f * density - walkSwing, y - 1f * density), 3.2f * density, StrokeCap.Round)
-    drawLine(Color(0xFF18181B), Offset(cx + 3f * density, y - 11f * density), Offset(cx + 3.6f * density + walkSwing, y - 1f * density), 3.2f * density, StrokeCap.Round)
-
-    // Torso with armor collar & belt
-    drawRoundRect(
-        color = outfitColor,
-        topLeft = Offset(cx - 6.5f * density, y - 25f * density),
-        size = Size(13f * density, 15f * density),
-        cornerRadius = CornerRadius(4f * density)
-    )
-    drawRect(Color(0xFF18181B), Offset(cx - 6.5f * density, y - 13.5f * density), Size(13f * density, 2.2f * density))
-    drawLine(Color(sv.rank.colorHex), Offset(cx - 6f * density, y - 20f * density), Offset(cx + 6f * density, y - 20f * density), 1.8f * density)
-
-    // Head + hair + eyes
-    drawCircle(skinColor, radius = 6f * density, center = Offset(cx, y - 31f * density))
-    drawArc(
-        color = hairColor,
-        startAngle = 180f,
-        sweepAngle = 180f,
-        useCenter = true,
-        topLeft = Offset(cx - 6.2f * density, y - 37.5f * density),
-        size = Size(12.4f * density, 8.5f * density)
+    // Ground contact shadow
+    drawOval(
+        color = Color.Black.copy(alpha = 0.48f),
+        topLeft = Offset(cx - 12f * density, footY - 3f * density),
+        size = Size(24f * density, 6f * density)
     )
 
-    val eyeX = if (sv.facingRight) cx + 2.3f * density else cx - 2.3f * density
-    drawCircle(Color(0xFF121214), 1.1f * density, Offset(eyeX, y - 31f * density))
+    // Render crisp painted full-body character sprite!
+    val sprite = assets.get(sv.spriteKey())
+    val charH = 56f * density
+    if (sprite != null) {
+        val aspect = sprite.width.toFloat() / sprite.height.toFloat().coerceAtLeast(1f)
+        val charW = charH * aspect
+        withTransform({
+            translate(left = cx, top = y)
+            if (!sv.facingRight) scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
+            if (tiltDeg != 0f) rotate(degrees = tiltDeg, pivot = Offset.Zero)
+        }) {
+            drawImage(
+                image = sprite,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(sprite.width, sprite.height),
+                dstOffset = IntOffset((-charW * 0.5f).toInt(), (-charH).toInt()),
+                dstSize = IntSize(charW.toInt().coerceAtLeast(1), charH.toInt().coerceAtLeast(1))
+            )
+        }
+    }
 
-    // Leadership insignia floating cleanly above Director, Deputy, and Dept Chiefs!
+    // Combat muzzle flash when fighting
+    if (sv.state == SurvivorState.FIGHTING) {
+        val dir = if (sv.facingRight) 1f else -1f
+        if (sin(animTime * 24f + sv.worldX) > 0.25f) {
+            drawCircle(Color(0xFFFAAD3F).copy(alpha = 0.5f), 8f * density, Offset(cx + dir * 18f * density, y - 32f * density))
+            drawCircle(Color(0xFFFEF08A), 4f * density, Offset(cx + dir * 18f * density, y - 32f * density))
+        }
+    }
+
+    // Leadership insignia floating cleanly above Director, Deputy, and Dept Chiefs
     if (sv.rank != CommandRank.OPERATIVE && !isWaiting) {
         val rankColor = Color(sv.rank.colorHex)
-        val iy = y - 42f * density
-        drawCircle(Color(0xFF121214).copy(alpha = 0.85f), 5.5f * density, Offset(cx, iy))
-        drawCircle(rankColor, 5.5f * density, Offset(cx, iy), style = Stroke(1.3f * density))
+        val iy = y - charH - 6f * density
+        drawCircle(Color(0xFF121214).copy(alpha = 0.88f), 6f * density, Offset(cx, iy))
+        drawCircle(rankColor, 6f * density, Offset(cx, iy), style = Stroke(1.4f * density))
         val sym = when (sv.rank) {
             CommandRank.DIRECTOR -> "★"
             CommandRank.DEPUTY -> "◆"
             CommandRank.DEPT_CHIEF -> "▲"
             CommandRank.OPERATIVE -> ""
         }
-        badgePaint.textSize = 7.5f * density
+        badgePaint.textSize = 8f * density
         badgePaint.color = sv.rank.colorHex.toInt()
-        drawContext.canvas.nativeCanvas.drawText(sym, cx, iy + 2.6f * density, badgePaint)
+        drawContext.canvas.nativeCanvas.drawText(sym, cx, iy + 2.8f * density, badgePaint)
         badgePaint.color = android.graphics.Color.parseColor("#121214")
     }
 
-    if (sv.state == SurvivorState.FIGHTING) {
-        val dir = if (sv.facingRight) 1f else -1f
-        drawLine(Color(0xFFA1A1AA), Offset(cx + dir * 3f * density, y - 18f * density), Offset(cx + dir * 13f * density, y - 18f * density), 2.5f * density)
-        if (sin(animTime * 24f + sv.worldX) > 0.35f) {
-            drawCircle(Color(0xFFFAAD3F), 3.5f * density, Offset(cx + dir * 15f * density, y - 18f * density))
-        }
-    }
-
+    // Mini HP + Radiation bar if injured
     if (sv.hp < sv.maxHp - 1f || sv.radiation > 1f) {
-        val bw = 18f * density
+        val bw = 22f * density
         val bx = cx - bw / 2f
-        val by = y - 40f * density
-        drawRect(Color(0xFF121214), Offset(bx, by), Size(bw, 3f * density))
+        val by = y - charH - 14f * density
+        drawRect(Color(0xFF121214), Offset(bx, by), Size(bw, 3.2f * density))
         val hpFrac = (sv.hp / sv.maxHp).coerceIn(0f, 1f)
         val radFrac = (sv.radiation / sv.maxHp).coerceIn(0f, 1f)
-        drawRect(Color(0xFF22C55E), Offset(bx, by), Size(bw * hpFrac, 3f * density))
+        drawRect(Color(0xFF22C55E), Offset(bx, by), Size(bw * hpFrac, 3.2f * density))
         if (radFrac > 0.01f) {
-            drawRect(Color(0xFFEF4444), Offset(bx + bw * (1f - radFrac), by), Size(bw * radFrac, 3f * density))
+            drawRect(Color(0xFFEF4444), Offset(bx + bw * (1f - radFrac), by), Size(bw * radFrac, 3.2f * density))
         }
     }
 
+    // Pending Level-Up golden badge
     if (sv.pendingLevelUp) {
-        val bounce = sin(animTime * 6f) * 2f * density
-        val by = y - 46f * density + bounce
-        drawCircle(Color(0xFFFACC15), 7.5f * density, Offset(cx, by))
-        badgePaint.textSize = 9f * density
-        drawContext.canvas.nativeCanvas.drawText("▲", cx, by + 3f * density, badgePaint)
+        val bounce = sin(animTime * 6f) * 2.5f * density
+        val by = y - charH - 16f * density + bounce
+        drawCircle(Color(0xFFFACC15), 8.5f * density, Offset(cx, by))
+        badgePaint.textSize = 9.5f * density
+        drawContext.canvas.nativeCanvas.drawText("▲", cx, by + 3.2f * density, badgePaint)
     }
 
+    // Waiting at Blast Gate badge
     if (isWaiting) {
         val bounce = sin(animTime * 4.5f) * 2.5f * density
-        val by = y - 46f * density + bounce
+        val by = y - charH - 12f * density + bounce
         drawRoundRect(
             color = Color(0xFFF38020),
-            topLeft = Offset(cx - 20f * density, by - 9f * density),
-            size = Size(40f * density, 15f * density),
+            topLeft = Offset(cx - 21f * density, by - 9f * density),
+            size = Size(42f * density, 15f * density),
             cornerRadius = CornerRadius(7f * density)
         )
         badgePaint.textSize = 8f * density
@@ -1180,6 +1189,6 @@ private fun DrawScope.drawSurvivorCharacter(
     if (sv.speechBubble != null) {
         labelPaint.textSize = 9.5f * density
         labelPaint.color = android.graphics.Color.parseColor("#F4F4F5")
-        drawContext.canvas.nativeCanvas.drawText(sv.speechBubble, cx, y - 42f * density, labelPaint)
+        drawContext.canvas.nativeCanvas.drawText(sv.speechBubble, cx, y - charH - 16f * density, labelPaint)
     }
 }

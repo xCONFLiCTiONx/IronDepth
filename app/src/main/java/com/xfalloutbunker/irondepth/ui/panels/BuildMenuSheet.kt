@@ -22,6 +22,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.xfalloutbunker.irondepth.data.GameCatalog
 import com.xfalloutbunker.irondepth.data.RoomType
 import com.xfalloutbunker.irondepth.ui.theme.IronColors
@@ -122,59 +125,71 @@ fun PanelScaffold(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(IronColors.Bg.copy(alpha = 0.72f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.BottomCenter
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 620.dp)
-                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                .background(IronColors.Drawer)
-                .border(1.dp, IronColors.Border, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .fillMaxSize()
+                .zIndex(100f)
+                .background(IronColors.Bg.copy(alpha = 0.74f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {}
-                )
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = IronColors.Accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.sp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .background(IronColors.Drawer)
+                    .border(1.dp, IronColors.Border, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
                     )
-                    if (subtitle != null) {
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = subtitle,
-                            color = IronColors.TextMuted,
-                            fontSize = 11.sp
+                            text = title,
+                            color = IronColors.Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp
                         )
+                        if (subtitle != null) {
+                            Text(
+                                text = subtitle,
+                                color = IronColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = IronColors.TextMuted)
                     }
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = IronColors.TextMuted)
-                }
+                content()
             }
-            content()
         }
     }
 }

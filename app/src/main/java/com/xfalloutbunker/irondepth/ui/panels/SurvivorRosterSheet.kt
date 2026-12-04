@@ -1,5 +1,6 @@
 package com.xfalloutbunker.irondepth.ui.panels
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,36 +14,62 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xfalloutbunker.irondepth.data.*
+import com.xfalloutbunker.irondepth.ui.renderer.BunkerAssetCache
 import com.xfalloutbunker.irondepth.ui.theme.IronColors
 
 @Composable
 fun SurvivorRosterSheet(
     state: BunkerState,
+    assets: BunkerAssetCache,
+    initialExpandedId: String? = null,
     onHeal: (String, Boolean) -> Unit,
     onEquip: (String, String) -> Unit,
     onSendWasteland: (String) -> Unit,
     onAdmit: (String) -> Unit,
     onLevelUp: (String) -> Unit,
+    onLevelUpAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var expandedId by remember { mutableStateOf<String?>(null) }
+    var expandedId by remember(initialExpandedId) { mutableStateOf(initialExpandedId) }
+    val pendingCount = state.activeSurvivors.count { it.pendingLevelUp && it.level < 50 }
 
     PanelScaffold(
-        title = "CREW ROSTER (${state.activeSurvivors.size}/${state.maxPopulation})",
-        subtitle = "Med-Gel: ${state.medGel}  •  Rad-Flush: ${state.radFlush}  •  V.A.L.O.R.S Stats",
+        title = "CREW MANAGER (${state.activeSurvivors.size}/${state.maxPopulation})",
+        subtitle = "Scrap: ${state.scrap}  •  Med-Gel: ${state.medGel}  •  Rad-Flush: ${state.radFlush}",
         onDismiss = onDismiss
     ) {
+        // Prominent LEVEL UP ALL / TRAIN ALL button at the top of Crew Manager!
+        ActionButton(
+            label = if (pendingCount > 0) "LEVEL UP ALL READY ($pendingCount FREE)" else "LEVEL UP ALL CREW (USE SCRAP)",
+            bg = if (pendingCount > 0) IronColors.Gold else IronColors.Accent,
+            border = if (pendingCount > 0) IronColors.Gold else IronColors.Accent,
+            textColor = IronColors.Bg,
+            enabled = state.activeSurvivors.any { it.level < 50 },
+            onClick = onLevelUpAll,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        val orderedSurvivors = remember(state.survivors, initialExpandedId) {
+            if (initialExpandedId != null) {
+                state.survivors.sortedByDescending { it.id == initialExpandedId }
+            } else {
+                state.survivors
+            }
+        }
+
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 430.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(state.survivors, key = { it.id }) { sv ->
+            items(orderedSurvivors, key = { it.id }) { sv ->
                 val expanded = expandedId == sv.id
                 val eff = sv.effectiveStats()
+                val sprite = assets.get(sv.spriteKey())
                 val roomTitle = when (sv.state) {
                     SurvivorState.WAITING_AT_GATE -> "Waiting at Blast Gate"
                     SurvivorState.EXPLORING -> "Wasteland Expedition"
@@ -65,22 +92,54 @@ fun SurvivorRosterSheet(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Painted Character Portrait Avatar
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(IronColors.Bg)
+                                .border(1.dp, Color(sv.rank.colorHex).copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (sprite != null) {
+                                Image(
+                                    bitmap = sprite,
+                                    contentDescription = sv.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize().padding(2.dp)
+                                )
+                            }
+                        }
+
                         Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = "${sv.name} • LVL ${sv.level}",
+                                    color = IronColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                if (sv.rank != CommandRank.OPERATIVE) {
+                                    Text(
+                                        text = sv.rank.badge,
+                                        color = Color(sv.rank.colorHex),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
                             Text(
-                                text = "${sv.name}  •  LVL ${sv.level}",
-                                color = IronColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "$roomTitle  •  Morale ${sv.morale.toInt()}%  •  DMG ${sv.averageDamage().toInt()}",
+                                text = "$roomTitle • Morale ${sv.morale.toInt()}% • DMG ${sv.averageDamage().toInt()}",
                                 color = IronColors.TextMuted,
-                                fontSize = 11.sp
+                                fontSize = 10.sp,
+                                maxLines = 1
                             )
                         }
+
                         if (sv.state == SurvivorState.WAITING_AT_GATE) {
                             ActionButton(
                                 label = "ADMIT",
@@ -90,13 +149,16 @@ fun SurvivorRosterSheet(
                                 enabled = true,
                                 onClick = { onAdmit(sv.id) }
                             )
-                        } else if (sv.pendingLevelUp) {
+                        } else if (sv.level < 50) {
+                            val isFree = sv.pendingLevelUp
+                            val cost = sv.trainCost()
+                            val canPay = isFree || state.scrap >= cost
                             ActionButton(
-                                label = "LVL UP ▲",
-                                bg = IronColors.Gold,
-                                border = IronColors.Gold,
-                                textColor = IronColors.Bg,
-                                enabled = true,
+                                label = if (isFree) "LVL UP ▲" else "+LVL ($cost)",
+                                bg = if (isFree) IronColors.Gold else if (canPay) IronColors.AccentContainer else IronColors.Raised,
+                                border = if (isFree) IronColors.Gold else if (canPay) IronColors.Accent else IronColors.Border,
+                                textColor = if (isFree) IronColors.Bg else if (canPay) IronColors.AccentBright else IronColors.TextSubtle,
+                                enabled = canPay,
                                 onClick = { onLevelUp(sv.id) }
                             )
                         }

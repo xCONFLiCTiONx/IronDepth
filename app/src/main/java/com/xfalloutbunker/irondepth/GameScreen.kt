@@ -29,6 +29,7 @@ fun GameScreen(
 
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var selectedRoomId by remember { mutableStateOf<String?>(null) }
+    var selectedSurvivorId by remember { mutableStateOf<String?>(null) }
     var buildModeRoom by remember { mutableStateOf<RoomType?>(null) }
     var frameTick by remember { mutableLongStateOf(0L) }
 
@@ -87,6 +88,11 @@ fun GameScreen(
             onTapLevelUpSurvivor = { sv ->
                 engine.claimSurvivorLevelUp(sv.id)
             },
+            onTapSurvivor = { sv ->
+                engine.sound.playClick()
+                selectedSurvivorId = sv.id
+                activeSheet = ActiveSheet.CREW
+            },
             onDropSurvivorInRoom = { svId, roomId ->
                 engine.assignSurvivor(svId, roomId)
             },
@@ -131,6 +137,7 @@ fun GameScreen(
             },
             onOpenCrew = {
                 engine.sound.playClick()
+                selectedSurvivorId = null
                 activeSheet = ActiveSheet.CREW
             },
             onOpenWasteland = {
@@ -204,6 +211,8 @@ fun GameScreen(
             }
             ActiveSheet.CREW -> SurvivorRosterSheet(
                 state = state,
+                assets = assets,
+                initialExpandedId = selectedSurvivorId,
                 onHeal = { id, rad -> engine.healSurvivor(id, rad) },
                 onEquip = { svId, gearId -> engine.equipGear(svId, gearId) },
                 onSendWasteland = { svId ->
@@ -212,7 +221,11 @@ fun GameScreen(
                 },
                 onAdmit = { svId -> engine.admitWaitingSurvivor(svId) },
                 onLevelUp = { svId -> engine.claimSurvivorLevelUp(svId) },
-                onDismiss = { activeSheet = ActiveSheet.NONE }
+                onLevelUpAll = { engine.levelUpAllSurvivors() },
+                onDismiss = {
+                    selectedSurvivorId = null
+                    activeSheet = ActiveSheet.NONE
+                }
             )
             ActiveSheet.WASTELAND -> WastelandSheet(
                 state = state,

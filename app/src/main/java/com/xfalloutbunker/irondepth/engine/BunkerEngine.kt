@@ -1060,29 +1060,68 @@ class BunkerEngine(
     fun claimSurvivorLevelUp(survivorId: String): Boolean {
         val s = liveState
         val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
-        if (!sv.pendingLevelUp) return false
-        val reward = 20 + sv.level * 12
+        if (sv.level >= 50) return false
+
+        // Free if XP bar is full; otherwise train using Scrap!
+        val isFree = sv.pendingLevelUp
+        val cost = if (isFree) 0 else sv.trainCost()
+        if (!isFree && s.scrap < cost) {
+            showBanner("Need $cost Scrap to train ${sv.name} to Level ${sv.level + 1}.")
+            return false
+        }
+        val reward = if (isFree) 20 + sv.level * 12 else 0
+        val roomStat = s.rooms.firstOrNull { it.id == sv.assignedRoomId }?.type?.primaryStat
         sound.playLevelUp()
         commitAction { cur ->
             cur.copy(
-                scrap = cur.scrap + reward,
+                scrap = cur.scrap - cost + reward,
                 survivors = cur.survivors.map { item ->
                     if (item.id == survivorId) {
                         val nextLvl = item.level + 1
                         val newMaxHp = item.maxHp + 10f
+                        val boostedStats = if (roomStat != null && nextLvl % 2 == 0) {
+                            item.stats.plus(mapOf(roomStat to 1))
+                        } else item.stats
                         item.copy(
                             level = nextLvl,
                             xp = 0f,
                             pendingLevelUp = false,
                             maxHp = newMaxHp,
-                            hp = newMaxHp - item.radiation
+                            hp = (newMaxHp - item.radiation).coerceAtLeast(item.hp),
+                            stats = boostedStats
                         )
                     } else item
                 }
             )
         }
-        pushFloat("LVL ${sv.level + 1}! +$reward SCRAP", sv.worldX, sv.worldFloor, 0xFFFACC15)
+        pushFloat("LVL ${sv.level + 1}!", sv.worldX, sv.worldFloor, 0xFFFACC15)
         return true
+    }
+
+    fun levelUpAllSurvivors(): Int {
+        val s = liveState
+        val pending = s.activeSurvivors.filter { it.pendingLevelUp && it.level < 50 }
+        if (pending.isNotEmpty()) {
+            var count = 0
+            pending.forEach { if (claimSurvivorLevelUp(it.id)) count++ }
+            if (count > 0) showBanner("Leveled up $count survivor(s)!")
+            return count
+        }
+
+        // Otherwise train as many active survivors as Scrap allows (lowest level first)
+        val candidates = s.activeSurvivors.filter { it.level < 50 }.sortedBy { it.level }
+        var trained = 0
+        for (sv in candidates) {
+            if (liveState.scrap >= sv.trainCost()) {
+                if (claimSurvivorLevelUp(sv.id)) trained++
+            } else break
+        }
+        if (trained > 0) {
+            showBanner("Trained $trained survivor(s) +1 Level!")
+        } else {
+            showBanner("Not enough Scrap to train crew yet.")
+        }
+        return trained
     }
 
     fun healSurvivor(survivorId: String, useRadFlush: Boolean): Boolean {
