@@ -1228,6 +1228,7 @@ class BunkerEngine(
     fun canBuildAt(type: RoomType, floor: Int, col: Int): Boolean {
         val s = liveState
         if (floor !in 0 until GameCatalog.GRID_FLOORS || col !in 0 until GameCatalog.GRID_COLS) return false
+        if (!s.isRoomUnlocked(type)) return false
         if (s.scrap < type.baseCost) return false
         // Occupied by room or rock?
         if (s.rooms.any { it.floor == floor && col in it.startCol until it.endColExclusive }) return false

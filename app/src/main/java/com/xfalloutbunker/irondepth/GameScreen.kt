@@ -167,11 +167,12 @@ fun GameScreen(
         when (activeSheet) {
             ActiveSheet.NONE -> Unit
             ActiveSheet.BUILD -> BuildMenuSheet(
-                scrap = state.scrap,
+                state = state,
                 onSelectRoom = { roomType ->
                     buildModeRoom = roomType
                     activeSheet = ActiveSheet.NONE
                 },
+                onUpgradeRoom = { roomId -> engine.upgradeRoom(roomId) },
                 onDismiss = { activeSheet = ActiveSheet.NONE }
             )
             ActiveSheet.COMMAND -> CommandHierarchySheet(

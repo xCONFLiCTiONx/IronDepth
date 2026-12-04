@@ -37,7 +37,9 @@ enum class RoomType(
     val maxLevel: Int = 3,
     val baseCapacityPerTile: Int = 2,
     val drawableKey: String,
-    val shutdownPriority: Int = 5
+    val shutdownPriority: Int = 5,
+    val minPopulation: Int = 0,
+    val minCrewLevel: Int = 1
 ) {
     BLAST_GATE(
         title = "Blast Gate",
@@ -129,7 +131,9 @@ enum class RoomType(
         powerDrain = 0.68f,
         canMerge = true,
         drawableKey = "room_medbay",
-        shutdownPriority = 4
+        shutdownPriority = 4,
+        minPopulation = 8,
+        minCrewLevel = 2
     ),
     BIO_LAB(
         title = "Isotope Lab",
@@ -140,7 +144,9 @@ enum class RoomType(
         powerDrain = 0.78f,
         canMerge = true,
         drawableKey = "room_medbay",
-        shutdownPriority = 3
+        shutdownPriority = 3,
+        minPopulation = 10,
+        minCrewLevel = 3
     ),
     FORGE_WORKSHOP(
         title = "Forge Workshop",
@@ -151,7 +157,9 @@ enum class RoomType(
         powerDrain = 0.85f,
         canMerge = true,
         drawableKey = "room_workshop",
-        shutdownPriority = 1
+        shutdownPriority = 1,
+        minPopulation = 11,
+        minCrewLevel = 4
     ),
     COMMS_ARRAY(
         title = "Comms Array",
@@ -162,7 +170,9 @@ enum class RoomType(
         powerDrain = 0.65f,
         canMerge = true,
         drawableKey = "room_comms",
-        shutdownPriority = 2
+        shutdownPriority = 2,
+        minPopulation = 9,
+        minCrewLevel = 3
     ),
     STORAGE_VAULT(
         title = "Cargo Vault",
@@ -173,7 +183,9 @@ enum class RoomType(
         powerDrain = 0.22f,
         canMerge = true,
         drawableKey = "room_workshop",
-        shutdownPriority = 5
+        shutdownPriority = 5,
+        minPopulation = 7,
+        minCrewLevel = 2
     ),
     GEO_REACTOR(
         title = "Geo-Reactor",
@@ -184,7 +196,9 @@ enum class RoomType(
         powerDrain = 0f,
         canMerge = true,
         drawableKey = "room_power",
-        shutdownPriority = 99
+        shutdownPriority = 99,
+        minPopulation = 13,
+        minCrewLevel = 5
     )
 }
 
@@ -582,4 +596,105 @@ data class BunkerState(
 
     val oxygenDemandPerSec: Float
         get() = inBunkerAwakeSurvivors.size * 0.09f + rooms.count { it.incident?.type == IncidentType.FIRE } * 1.1f
+
+    val highestCrewLevel: Int
+        get() = activeSurvivors.maxOfOrNull { it.level } ?: 1
+
+    fun isRoomUnlocked(type: RoomType): Boolean {
+        val popOk = activeSurvivors.size >= type.minPopulation
+        val lvlOk = type.minCrewLevel <= 1 || highestCrewLevel >= type.minCrewLevel
+        return popOk && lvlOk
+    }
+
+    fun roomLockReason(type: RoomType): String? {
+        if (isRoomUnlocked(type)) return null
+        val parts = buildList {
+            if (activeSurvivors.size < type.minPopulation) add("${type.minPopulation} Crew (have ${activeSurvivors.size})")
+            if (highestCrewLevel < type.minCrewLevel) add("Lvl ${type.minCrewLevel}+ Crew (max Lvl $highestCrewLevel)")
+        }
+        return "Needs " + parts.joinToString(" & ")
+    }
+
+    fun nextBuildSuggestion(): BuildSuggestion? {
+        val ownedTypes = rooms.map { it.type }.toSet()
+        val progressionOrder = listOf(
+            RoomType.POWER_TURBINE,
+            RoomType.WATER_PURIFIER,
+            RoomType.HYDRO_FARM,
+            RoomType.ATMO_SCRUBBER,
+            RoomType.BUNK_QUARTERS,
+            RoomType.STORAGE_VAULT,
+            RoomType.MED_BAY,
+            RoomType.COMMS_ARRAY,
+            RoomType.BIO_LAB,
+            RoomType.FORGE_WORKSHOP,
+            RoomType.GEO_REACTOR
+        )
+
+        val unowned = progressionOrder.filter { it !in ownedTypes }
+        val nextUnlockedUnowned = unowned.firstOrNull { isRoomUnlocked(it) }
+        if (nextUnlockedUnowned != null) {
+            val reason = when (nextUnlockedUnowned) {
+                RoomType.STORAGE_VAULT -> "Expands Power, Water, Food & Raw Food storage caps."
+                RoomType.MED_BAY -> "Synthesizes Med-Gel and trains crew Logic (smartness)."
+                RoomType.COMMS_ARRAY -> "Attracts new wasteland recruits faster & raises morale."
+                RoomType.BIO_LAB -> "Produces Rad-Flush & Tech-Parts and trains Logic."
+                RoomType.FORGE_WORKSHOP -> "Produces Alloy so you can craft stronger weapons & rigs."
+                RoomType.GEO_REACTOR -> "Generates massive deep power to prevent late-game blackouts."
+                else -> nextUnlockedUnowned.subtitle
+            }
+            return BuildSuggestion.BuildNew(nextUnlockedUnowned, reason, unlocked = true)
+        }
+
+        // If unowned rooms exist but are all locked, show the next unlock milestone!
+        val nextLocked = unowned.minByOrNull { it.minPopulation * 10 + it.minCrewLevel }
+        if (nextLocked != null) {
+            // If player also lacks housing capacity to reach the required population, note it clearly
+            val extraHint = if (maxPopulation < nextLocked.minPopulation) {
+                " Build/upgrade Bunk Quarters to fit ${nextLocked.minPopulation} crew."
+            } else {
+                " Keep crew working to level up and recruit more survivors."
+            }
+            return BuildSuggestion.BuildNew(
+                roomType = nextLocked,
+                reason = (roomLockReason(nextLocked) ?: "") + extraHint,
+                unlocked = false,
+                lockReason = roomLockReason(nextLocked)
+            )
+        }
+
+        // Player owns every room type -> suggest upgrading the highest-impact upgradeable room!
+        val upgradePriority = listOf(
+            RoomType.POWER_TURBINE, RoomType.GEO_REACTOR,
+            RoomType.HYDRO_FARM, RoomType.WATER_PURIFIER,
+            RoomType.ATMO_SCRUBBER, RoomType.BUNK_QUARTERS,
+            RoomType.MED_BAY, RoomType.BIO_LAB, RoomType.FORGE_WORKSHOP,
+            RoomType.COMMS_ARRAY, RoomType.STORAGE_VAULT, RoomType.BLAST_GATE
+        )
+        val candidate = rooms
+            .filter { it.level < it.type.maxLevel && it.upgradeCost() > 0 }
+            .sortedWith(compareBy<BunkerRoom> { it.level }.thenBy { upgradePriority.indexOf(it.type).let { i -> if (i < 0) 99 else i } })
+            .firstOrNull()
+
+        if (candidate != null) {
+            val nextLvl = candidate.level + 1
+            val reason = "You own all room types! Upgrade to Lvl $nextLvl for higher output & more workstations."
+            return BuildSuggestion.UpgradeExisting(candidate, reason)
+        }
+        return null
+    }
+}
+
+sealed class BuildSuggestion {
+    data class BuildNew(
+        val roomType: RoomType,
+        val reason: String,
+        val unlocked: Boolean,
+        val lockReason: String? = null
+    ) : BuildSuggestion()
+
+    data class UpgradeExisting(
+        val room: BunkerRoom,
+        val reason: String
+    ) : BuildSuggestion()
 }
