@@ -1,6 +1,7 @@
 package com.xfalloutbunker.irondepth.data
 
 import android.content.Context
+import com.xfalloutbunker.irondepth.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -38,13 +39,17 @@ class CloudSyncManager(context: Context) {
         created
     }
 
-    fun loadConfig(): SyncConfig = SyncConfig(
-        serverUrl = prefs.getString("server_url", "")?.trim() ?: "",
-        profileId = prefs.getString("profile_id", "default")?.trim().takeUnless { it.isNullOrEmpty() } ?: "default",
-        syncKey = prefs.getString("sync_key", "")?.trim() ?: "",
-        autoSyncOnPause = prefs.getBoolean("auto_sync_on_pause", false),
-        lastRevision = prefs.getInt("last_revision", 0)
-    )
+    fun loadConfig(): SyncConfig {
+        val storedUrl = prefs.getString("server_url", null)?.trim()
+        val resolvedUrl = if (storedUrl.isNullOrEmpty()) BuildConfig.DEFAULT_SYNC_URL.trim() else storedUrl
+        return SyncConfig(
+            serverUrl = resolvedUrl,
+            profileId = prefs.getString("profile_id", "default")?.trim().takeUnless { it.isNullOrEmpty() } ?: "default",
+            syncKey = prefs.getString("sync_key", "")?.trim() ?: "",
+            autoSyncOnPause = prefs.getBoolean("auto_sync_on_pause", false),
+            lastRevision = prefs.getInt("last_revision", 0)
+        )
+    }
 
     fun saveConfig(cfg: SyncConfig) {
         val cleanUrl = cfg.serverUrl.trim().trimEnd('/')
