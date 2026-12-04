@@ -271,6 +271,7 @@ fun GameScreen(
                 state = state,
                 cloudSync = syncManager,
                 onToggleSound = { engine.toggleSound() },
+                onToggleAutoSustain = { engine.toggleAutoSustain() },
                 onToggleAutoAcceptAway = { engine.toggleAutoAcceptAway() },
                 onToggleAutoCollectAway = { engine.toggleAutoCollectAway() },
                 onApplyCloudState = { engine.applyImportedState(it) },

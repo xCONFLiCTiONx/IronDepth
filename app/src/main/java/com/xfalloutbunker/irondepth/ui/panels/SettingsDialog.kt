@@ -29,6 +29,7 @@ fun SettingsDialog(
     state: BunkerState,
     cloudSync: CloudSyncManager,
     onToggleSound: () -> Unit,
+    onToggleAutoSustain: () -> Unit,
     onToggleAutoAcceptAway: () -> Unit,
     onToggleAutoCollectAway: () -> Unit,
     onApplyCloudState: (BunkerState) -> Unit,
@@ -250,10 +251,16 @@ fun SettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "WHILE AWAY (OFFLINE ONLY — ZERO BACKGROUND DRAIN)",
+                    text = "AUTOMATION & WHILE AWAY",
                     color = IronColors.Accent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold
+                )
+                AwayToggleRow(
+                    title = "Auto-Collect Resources While Playing",
+                    subtitle = "Automatically harvests Power, Water, Food, O2, Meds & Alloy as soon as rooms finish.",
+                    checked = state.autoSustainEnabled,
+                    onToggle = onToggleAutoSustain
                 )
                 AwayToggleRow(
                     title = "Auto-Accept Wanderers While Away",

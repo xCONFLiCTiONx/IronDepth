@@ -308,7 +308,7 @@ class BunkerEngine(
                 val overclockMult = if (hasAutoDrones) 1.25f else 1f
                 prog = (prog + baseSpeed * levelSpeed * efficiency * moraleBonus * commandEfficiency * leaderBoost * overclockMult * integrityMult * dt).coerceAtMost(1f)
                 if (prog >= 1f) {
-                    if (autoActive && deptHasLeader) {
+                    if (s.autoSustainEnabled) {
                         val yieldAmt = computeRoomYield(room, hasRadCrops)
                         val cx = room.startCol + room.width * 0.5f
                         val fy = room.floor.toFloat()

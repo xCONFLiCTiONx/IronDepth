@@ -535,7 +535,7 @@ data class BunkerState(
     val recruitTimer: Float = 95f,
     val soundEnabled: Boolean = true,
     // Autonomous leadership standing orders (run via your Director + Dept Chiefs!)
-    val autoSustainEnabled: Boolean = false,
+    val autoSustainEnabled: Boolean = true,
     val autoAcceptAway: Boolean = true,
     val autoCollectAway: Boolean = true,
     val designatedHunterId: String? = null,
