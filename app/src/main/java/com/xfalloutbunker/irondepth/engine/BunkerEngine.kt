@@ -1128,31 +1128,67 @@ class BunkerEngine(
         val s = liveState
         val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
         if (useRadFlush) {
-            if (s.radFlush <= 0 || sv.radiation <= 0.5f) return false
+            if (sv.radiation <= 0.5f) {
+                showBanner("${sv.name} has no radiation.")
+                return false
+            }
+            val useScrap = s.radFlush <= 0
+            if (useScrap && s.scrap < 25) {
+                showBanner("Need 1 Rad-Flush or 25 Scrap to cure radiation.")
+                return false
+            }
             sound.playCollect()
             commitAction { cur ->
                 cur.copy(
-                    radFlush = cur.radFlush - 1,
+                    radFlush = if (useScrap) cur.radFlush else (cur.radFlush - 1).coerceAtLeast(0),
+                    scrap = if (useScrap) cur.scrap - 25 else cur.scrap,
                     survivors = cur.survivors.map {
-                        if (it.id == survivorId) it.copy(radiation = 0f) else it
+                        if (it.id == survivorId) it.copy(radiation = 0f, hp = it.maxHp) else it
                     }
                 )
             }
             pushFloat("RAD CLEARED", sv.worldX, sv.worldFloor, 0xFF38BDF8)
+            return true
         } else {
-            if (s.medGel <= 0 || sv.hp >= sv.effectiveMaxHp() - 0.5f) return false
+            val needsHeal = sv.hp < sv.maxHp - 0.5f || sv.radiation > 0.5f
+            if (!needsHeal) {
+                showBanner("${sv.name} is already at full health!")
+                return false
+            }
+            val useScrap = s.medGel <= 0
+            if (useScrap && s.scrap < 25) {
+                showBanner("Need 1 Med-Gel or 25 Scrap to heal.")
+                return false
+            }
             sound.playCollect()
             commitAction { cur ->
+                val consumeRad = sv.radiation > 0.5f && cur.radFlush > 0
                 cur.copy(
-                    medGel = cur.medGel - 1,
+                    medGel = if (useScrap) cur.medGel else (cur.medGel - 1).coerceAtLeast(0),
+                    radFlush = if (consumeRad) (cur.radFlush - 1).coerceAtLeast(0) else cur.radFlush,
+                    scrap = if (useScrap) cur.scrap - 25 else cur.scrap,
                     survivors = cur.survivors.map {
-                        if (it.id == survivorId) it.copy(hp = it.effectiveMaxHp()) else it
+                        if (it.id == survivorId) it.copy(radiation = 0f, hp = it.maxHp) else it
                     }
                 )
             }
             pushFloat("+FULL HP", sv.worldX, sv.worldFloor, 0xFF22C55E)
+            return true
         }
-        return true
+    }
+
+    fun healAllSurvivors(): Int {
+        val injured = liveState.activeSurvivors.filter { it.hp < it.maxHp - 0.5f || it.radiation > 0.5f }
+        if (injured.isEmpty()) {
+            showBanner("All crew members are already at 100% health!")
+            return 0
+        }
+        var healed = 0
+        for (sv in injured) {
+            if (healSurvivor(sv.id, useRadFlush = false)) healed++
+        }
+        if (healed > 0) showBanner("Healed & cured $healed crew member(s) to 100% HP!")
+        return healed
     }
 
     fun equipGear(survivorId: String, gearId: String): Boolean {

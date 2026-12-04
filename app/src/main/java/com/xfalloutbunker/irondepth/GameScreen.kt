@@ -214,6 +214,7 @@ fun GameScreen(
                 assets = assets,
                 initialExpandedId = selectedSurvivorId,
                 onHeal = { id, rad -> engine.healSurvivor(id, rad) },
+                onHealAll = { engine.healAllSurvivors() },
                 onEquip = { svId, gearId -> engine.equipGear(svId, gearId) },
                 onSendWasteland = { svId ->
                     engine.sendToWasteland(svId)

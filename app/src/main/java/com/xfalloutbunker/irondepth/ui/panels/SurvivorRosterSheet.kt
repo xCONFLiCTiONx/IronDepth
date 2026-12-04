@@ -28,6 +28,7 @@ fun SurvivorRosterSheet(
     assets: BunkerAssetCache,
     initialExpandedId: String? = null,
     onHeal: (String, Boolean) -> Unit,
+    onHealAll: () -> Unit,
     onEquip: (String, String) -> Unit,
     onSendWasteland: (String) -> Unit,
     onAdmit: (String) -> Unit,
@@ -37,22 +38,37 @@ fun SurvivorRosterSheet(
 ) {
     var expandedId by remember(initialExpandedId) { mutableStateOf(initialExpandedId) }
     val pendingCount = state.activeSurvivors.count { it.pendingLevelUp && it.level < 50 }
+    val injuredCount = state.activeSurvivors.count { it.hp < it.maxHp - 0.5f || it.radiation > 0.5f }
 
     PanelScaffold(
         title = "CREW MANAGER (${state.activeSurvivors.size}/${state.maxPopulation})",
         subtitle = "Scrap: ${state.scrap}  •  Med-Gel: ${state.medGel}  •  Rad-Flush: ${state.radFlush}",
         onDismiss = onDismiss
     ) {
-        // Prominent LEVEL UP ALL / TRAIN ALL button at the top of Crew Manager!
-        ActionButton(
-            label = if (pendingCount > 0) "LEVEL UP ALL READY ($pendingCount FREE)" else "LEVEL UP ALL CREW (USE SCRAP)",
-            bg = if (pendingCount > 0) IronColors.Gold else IronColors.Accent,
-            border = if (pendingCount > 0) IronColors.Gold else IronColors.Accent,
-            textColor = IronColors.Bg,
-            enabled = state.activeSurvivors.any { it.level < 50 },
-            onClick = onLevelUpAll,
-            modifier = Modifier.fillMaxWidth()
-        )
+        // Prominent LEVEL UP ALL & HEAL ALL buttons at top of Crew Manager!
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ActionButton(
+                label = if (pendingCount > 0) "LVL UP ALL ($pendingCount)" else "LVL UP ALL",
+                bg = if (pendingCount > 0) IronColors.Gold else IronColors.Accent,
+                border = if (pendingCount > 0) IronColors.Gold else IronColors.Accent,
+                textColor = IronColors.Bg,
+                enabled = state.activeSurvivors.any { it.level < 50 },
+                onClick = onLevelUpAll,
+                modifier = Modifier.weight(1f)
+            )
+            ActionButton(
+                label = if (injuredCount > 0) "HEAL ALL ($injuredCount)" else "ALL HEALTHY",
+                bg = if (injuredCount > 0) IronColors.Success else IronColors.Surface,
+                border = if (injuredCount > 0) IronColors.Success else IronColors.Border,
+                textColor = if (injuredCount > 0) IronColors.Bg else IronColors.TextMuted,
+                enabled = injuredCount > 0,
+                onClick = onHealAll,
+                modifier = Modifier.weight(1f)
+            )
+        }
 
         val orderedSurvivors = remember(state.survivors, initialExpandedId) {
             if (initialExpandedId != null) {
@@ -132,9 +148,10 @@ fun SurvivorRosterSheet(
                                     )
                                 }
                             }
+                            val radText = if (sv.radiation > 0.5f) " • RAD ${sv.radiation.toInt()}" else ""
                             Text(
-                                text = "$roomTitle • Morale ${sv.morale.toInt()}% • DMG ${sv.averageDamage().toInt()}",
-                                color = IronColors.TextMuted,
+                                text = "$roomTitle • HP ${sv.hp.toInt()}/${sv.maxHp.toInt()}$radText",
+                                color = if (sv.hp < sv.maxHp - 1f || sv.radiation > 0.5f) IronColors.AccentBright else IronColors.TextMuted,
                                 fontSize = 10.sp,
                                 maxLines = 1
                             )
@@ -216,21 +233,24 @@ fun SurvivorRosterSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val needsHeal = sv.hp < sv.maxHp - 0.5f || sv.radiation > 0.5f
+                            val medLabel = if (state.medGel > 0) "HEAL (${state.medGel})" else "HEAL (25s)"
+                            val radLabel = if (state.radFlush > 0) "CURE RAD (${state.radFlush})" else "CURE (25s)"
                             ActionButton(
-                                label = "MED-GEL (${state.medGel})",
-                                bg = IronColors.SuccessContainer,
-                                border = IronColors.Success,
-                                textColor = IronColors.Success,
-                                enabled = state.medGel > 0 && sv.hp < sv.effectiveMaxHp() - 0.5f,
+                                label = medLabel,
+                                bg = if (needsHeal) IronColors.SuccessContainer else IronColors.Raised,
+                                border = if (needsHeal) IronColors.Success else IronColors.Border,
+                                textColor = if (needsHeal) IronColors.Success else IronColors.TextSubtle,
+                                enabled = needsHeal && (state.medGel > 0 || state.scrap >= 25),
                                 onClick = { onHeal(sv.id, false) },
                                 modifier = Modifier.weight(1f)
                             )
                             ActionButton(
-                                label = "RAD-FLUSH (${state.radFlush})",
-                                bg = IronColors.WaterContainer,
-                                border = IronColors.Water,
-                                textColor = IronColors.Water,
-                                enabled = state.radFlush > 0 && sv.radiation > 0.5f,
+                                label = radLabel,
+                                bg = if (sv.radiation > 0.5f) IronColors.WaterContainer else IronColors.Raised,
+                                border = if (sv.radiation > 0.5f) IronColors.Water else IronColors.Border,
+                                textColor = if (sv.radiation > 0.5f) IronColors.Water else IronColors.TextSubtle,
+                                enabled = sv.radiation > 0.5f && (state.radFlush > 0 || state.scrap >= 25),
                                 onClick = { onHeal(sv.id, true) },
                                 modifier = Modifier.weight(1f)
                             )
