@@ -14,6 +14,7 @@ import com.xfalloutbunker.irondepth.ui.panels.*
 import com.xfalloutbunker.irondepth.ui.renderer.BunkerAssetCache
 import com.xfalloutbunker.irondepth.ui.renderer.BunkerCanvas
 import com.xfalloutbunker.irondepth.ui.theme.IronColors
+import kotlinx.coroutines.delay
 
 private enum class ActiveSheet {
     NONE, BUILD, COMMAND, ROOM_INSPECTOR, CREW, WASTELAND, WORKSHOP, MISSIONS, SETTINGS
@@ -47,6 +48,14 @@ fun GameScreen(
                 lastNanos = frameNanos
                 frameTick++
             }
+        }
+    }
+
+    // Periodic background cloud auto-sync every 45 seconds while playing
+    LaunchedEffect(engine, syncManager) {
+        while (true) {
+            delay(45_000L)
+            syncManager.autoSyncNow(engine.liveState)
         }
     }
 

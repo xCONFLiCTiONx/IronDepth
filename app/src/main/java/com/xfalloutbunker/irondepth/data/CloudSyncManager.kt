@@ -3,6 +3,8 @@ package com.xfalloutbunker.irondepth.data
 import android.content.Context
 import com.xfalloutbunker.irondepth.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -17,8 +19,9 @@ data class SyncConfig(
     val serverUrl: String = "",
     val profileId: String = "default",
     val syncKey: String = "",
-    val autoSyncOnPause: Boolean = false,
-    val lastRevision: Int = 0
+    val autoSyncOnPause: Boolean = true,
+    val lastRevision: Int = 0,
+    val lastSyncedAtMs: Long = 0L
 )
 
 sealed class SyncResult {
@@ -28,6 +31,7 @@ sealed class SyncResult {
 
 class CloudSyncManager(context: Context) {
     private val prefs = context.getSharedPreferences("irondepth_sync_prefs", Context.MODE_PRIVATE)
+    private val syncMutex = Mutex()
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -46,8 +50,9 @@ class CloudSyncManager(context: Context) {
             serverUrl = resolvedUrl,
             profileId = prefs.getString("profile_id", "default")?.trim().takeUnless { it.isNullOrEmpty() } ?: "default",
             syncKey = prefs.getString("sync_key", "")?.trim() ?: "",
-            autoSyncOnPause = prefs.getBoolean("auto_sync_on_pause", false),
-            lastRevision = prefs.getInt("last_revision", 0)
+            autoSyncOnPause = prefs.getBoolean("auto_sync_enabled", true),
+            lastRevision = prefs.getInt("last_revision", 0),
+            lastSyncedAtMs = prefs.getLong("last_synced_at_ms", 0L)
         )
     }
 
@@ -58,12 +63,48 @@ class CloudSyncManager(context: Context) {
             .putString("server_url", cleanUrl)
             .putString("profile_id", cleanProfile)
             .putString("sync_key", cfg.syncKey.trim())
-            .putBoolean("auto_sync_on_pause", cfg.autoSyncOnPause)
+            .putBoolean("auto_sync_enabled", cfg.autoSyncOnPause)
             .apply()
     }
 
     private fun saveRevision(rev: Int) {
-        prefs.edit().putInt("last_revision", rev).apply()
+        prefs.edit()
+            .putInt("last_revision", rev)
+            .putLong("last_synced_at_ms", System.currentTimeMillis())
+            .apply()
+    }
+
+    suspend fun autoSyncNow(state: BunkerState): SyncResult? {
+        val cfg = loadConfig()
+        if (!cfg.autoSyncOnPause || cfg.serverUrl.isBlank()) return null
+        return syncMutex.withLock {
+            uploadSave(state, loadConfig(), force = false)
+        }
+    }
+
+    suspend fun autoSyncOnStartup(localState: BunkerState): SyncResult? {
+        val cfg = loadConfig()
+        if (!cfg.autoSyncOnPause || cfg.serverUrl.isBlank()) return null
+        return syncMutex.withLock {
+            val freshCfg = loadConfig()
+            val downloaded = downloadSave(freshCfg)
+            if (downloaded is SyncResult.Success && downloaded.downloadedState != null) {
+                val remote = downloaded.downloadedState
+                val remoteRev = downloaded.revision ?: 0
+                val isFreshLocal = localState.totalPlaySeconds < 5f
+                val remoteIsNewer = remoteRev > freshCfg.lastRevision &&
+                    (isFreshLocal || remote.lastSavedEpochMs > localState.lastSavedEpochMs)
+                if (remoteIsNewer) {
+                    downloaded
+                } else {
+                    // Local is newer or equal -> push local state up
+                    uploadSave(localState, loadConfig(), force = false)
+                }
+            } else {
+                // No remote save yet -> seed cloud save with current local bunker
+                uploadSave(localState, freshCfg, force = false)
+            }
+        }
     }
 
     suspend fun testConnection(cfg: SyncConfig = loadConfig()): SyncResult = withContext(Dispatchers.IO) {

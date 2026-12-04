@@ -40,8 +40,13 @@ fun SettingsDialog(
     val initialCfg = remember { cloudSync.loadConfig() }
     var serverUrl by remember { mutableStateOf(initialCfg.serverUrl) }
     var profileId by remember { mutableStateOf(initialCfg.profileId) }
-    fun persistSyncConfig(url: String = serverUrl, profile: String = profileId) {
-        cloudSync.saveConfig(initialCfg.copy(serverUrl = url, profileId = profile))
+    var autoSyncEnabled by remember { mutableStateOf(initialCfg.autoSyncOnPause) }
+    fun persistSyncConfig(
+        url: String = serverUrl,
+        profile: String = profileId,
+        autoSync: Boolean = autoSyncEnabled
+    ) {
+        cloudSync.saveConfig(initialCfg.copy(serverUrl = url, profileId = profile, autoSyncOnPause = autoSync))
     }
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var syncError by remember { mutableStateOf(false) }
@@ -76,6 +81,19 @@ fun SettingsDialog(
                     color = IronColors.Accent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold
+                )
+                val lastSyncAgo = if (initialCfg.lastSyncedAtMs > 0L) {
+                    val secs = ((System.currentTimeMillis() - initialCfg.lastSyncedAtMs) / 1000L).coerceAtLeast(0L)
+                    if (secs < 60) "${secs}s ago" else "${secs / 60}m ago"
+                } else "not yet"
+                AwayToggleRow(
+                    title = "Auto-Sync Cloud Save",
+                    subtitle = "Syncs on launch, every 45s & on exit • Rev #${initialCfg.lastRevision} ($lastSyncAgo)",
+                    checked = autoSyncEnabled,
+                    onToggle = {
+                        autoSyncEnabled = !autoSyncEnabled
+                        persistSyncConfig(autoSync = autoSyncEnabled)
+                    }
                 )
                 OutlinedTextField(
                     value = serverUrl,
