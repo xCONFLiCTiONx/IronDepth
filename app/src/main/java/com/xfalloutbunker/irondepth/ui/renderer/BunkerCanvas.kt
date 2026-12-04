@@ -810,12 +810,14 @@ private fun DrawScope.drawBunkerRoom(
         drawRect(Color(0xFF1F2229), Offset(rx + pad, ry + pad), Size(rw - pad * 2, rh - pad * 2))
     }
 
-    if (room.powered) {
+    if (room.powered && !room.isClosed) {
         drawRoomLiveEffects(room, rx, ry, rw, rh, animTime, density)
-    } else {
-        drawRect(Color.Black.copy(alpha = 0.62f), Offset(rx + pad, ry + pad), Size(rw - pad * 2, rh - pad * 2))
-        val alertAlpha = 0.18f + 0.18f * sin(animTime * 6f)
+    } else if (!room.powered) {
+        drawRect(Color.Black.copy(alpha = 0.68f), Offset(rx + pad, ry + pad), Size(rw - pad * 2, rh - pad * 2))
+        val alertAlpha = 0.16f + 0.16f * sin(animTime * 6f)
         drawRect(Color(0xFFEF4444).copy(alpha = alertAlpha), Offset(rx + pad, ry + pad), Size(rw - pad * 2, rh - pad * 2))
+    } else if (room.isClosed) {
+        drawRect(Color.Black.copy(alpha = 0.50f), Offset(rx + pad, ry + pad), Size(rw - pad * 2, rh - pad * 2))
     }
 
     // Structural framing, recessed 2.5D bevels & rivets
@@ -909,6 +911,35 @@ private fun DrawScope.drawBunkerRoom(
     val incident = room.incident
     if (incident != null) {
         drawIncidentEffects(incident, rx, ry, rw, rh, animTime, density)
+    }
+
+    // Status overlay badges for OFFLINE (No Power), CLOSED (Kitchen empty), or UNSTAFFED
+    if (incident == null) {
+        val workersCount = state.survivors.count { it.assignedRoomId == room.id && it.emergencyRoomId == null }
+        val isProducerRoom = room.type in setOf(
+            RoomType.POWER_TURBINE, RoomType.GEO_REACTOR, RoomType.WATER_PURIFIER,
+            RoomType.HYDRO_FARM, RoomType.ATMO_SCRUBBER, RoomType.MED_BAY,
+            RoomType.BIO_LAB, RoomType.FORGE_WORKSHOP
+        )
+        val statusBadge: Pair<String, Color>? = when {
+            !room.powered -> "NO POWER" to Color(0xFFEF4444)
+            room.isClosed -> "CLOSED • NO FOOD" to Color(0xFFFAAD3F)
+            isProducerRoom && workersCount == 0 -> "UNSTAFFED" to Color(0xFFA1A1AA)
+            else -> null
+        }
+        if (statusBadge != null) {
+            val (txt, col) = statusBadge
+            val bw = (txt.length * 5.8f + 16f) * density
+            val bh = 16f * density
+            val bx = rx + rw * 0.5f - bw * 0.5f
+            val by = ry + rh * 0.5f - bh * 0.5f
+            drawRoundRect(Color(0xFF0E0F13).copy(alpha = 0.90f), Offset(bx, by), Size(bw, bh), CornerRadius(5f * density))
+            drawRoundRect(col, Offset(bx, by), Size(bw, bh), CornerRadius(5f * density), style = Stroke(1.4f * density))
+            badgePaint.textSize = 8.5f * density
+            badgePaint.color = col.toArgb()
+            drawContext.canvas.nativeCanvas.drawText(txt, rx + rw * 0.5f, by + 11.2f * density, badgePaint)
+            badgePaint.color = android.graphics.Color.parseColor("#121214")
+        }
     }
 
     if (room.readyToCollect && incident == null) {

@@ -37,6 +37,7 @@ fun SurvivorRosterSheet(
     onDismiss: () -> Unit
 ) {
     var expandedId by remember(initialExpandedId) { mutableStateOf(initialExpandedId) }
+    var sortByStat by remember { mutableStateOf<StatType?>(null) }
     val pendingCount = state.activeSurvivors.count { it.pendingLevelUp && it.level < 50 }
     val injuredCount = state.activeSurvivors.count { it.hp < it.maxHp - 0.5f || it.radiation > 0.5f }
 
@@ -70,16 +71,64 @@ fun SurvivorRosterSheet(
             )
         }
 
-        val orderedSurvivors = remember(state.survivors, initialExpandedId) {
-            if (initialExpandedId != null) {
-                state.survivors.sortedByDescending { it.id == initialExpandedId }
-            } else {
-                state.survivors
+        // Sort / Find Best Crew Bar (Find smartest [L], strongest [R], fastest [A], etc.)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("SORT:", color = IronColors.TextSubtle, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (sortByStat == null) IronColors.AccentContainer else IronColors.Surface)
+                    .border(1.dp, if (sortByStat == null) IronColors.Accent else IronColors.Border, RoundedCornerShape(6.dp))
+                    .clickable { sortByStat = null }
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "LVL",
+                    color = if (sortByStat == null) IronColors.AccentBright else IronColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            StatType.entries.forEach { st ->
+                val active = sortByStat == st
+                val chipLabel = if (st == StatType.LOGIC) "L (Smart)" else st.code
+                Box(
+                    modifier = Modifier
+                        .weight(if (st == StatType.LOGIC) 1.8f else 1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (active) IronColors.AccentContainer else IronColors.Surface)
+                        .border(1.dp, if (active) IronColors.Accent else IronColors.Border, RoundedCornerShape(6.dp))
+                        .clickable { sortByStat = st }
+                        .padding(vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = chipLabel,
+                        color = if (active) IronColors.AccentBright else IronColors.TextMuted,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        val orderedSurvivors = remember(state.survivors, initialExpandedId, sortByStat) {
+            when {
+                sortByStat != null -> state.survivors.sortedByDescending {
+                    it.effectiveStats().get(sortByStat!!) * 100 + it.level
+                }
+                initialExpandedId != null -> state.survivors.sortedByDescending { it.id == initialExpandedId }
+                else -> state.survivors.sortedByDescending { it.level * 100 + it.roomLevels.values.sum() }
             }
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 365.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(orderedSurvivors, key = { it.id }) { sv ->
@@ -209,20 +258,57 @@ fun SurvivorRosterSheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         StatType.entries.forEach { st ->
+                            val isSortedStat = sortByStat == st
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(IronColors.Raised)
+                                    .background(if (isSortedStat) IronColors.AccentContainer else IronColors.Raised)
+                                    .border(
+                                        1.dp,
+                                        if (isSortedStat) IronColors.Accent else Color.Transparent,
+                                        RoundedCornerShape(6.dp)
+                                    )
                                     .padding(vertical = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "${st.code}:${eff.get(st)}",
-                                    color = if (eff.get(st) >= 5) IronColors.AccentBright else IronColors.TextMuted,
+                                    color = if (isSortedStat) IronColors.Gold else if (eff.get(st) >= 5) IronColors.AccentBright else IronColors.TextMuted,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                        }
+                    }
+
+                    // Per-Room Mastery Badges (shows where this survivor excels!)
+                    val topMasteries = sv.roomLevels.entries
+                        .filter { it.value > 0 }
+                        .sortedByDescending { it.value }
+                        .take(3)
+                    if (topMasteries.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("MASTERY:", color = IronColors.TextSubtle, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            topMasteries.forEach { (rType, rLvl) ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(IronColors.Bg)
+                                        .border(1.dp, IronColors.Border, RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "${rType.title.substringBefore(" ")} ★$rLvl",
+                                        color = IronColors.Water,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

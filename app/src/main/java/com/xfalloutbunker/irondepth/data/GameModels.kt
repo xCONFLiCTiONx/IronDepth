@@ -14,7 +14,7 @@ enum class StatType(val code: String, val label: String) {
 enum class Department(val title: String, val shortTitle: String, val accentHex: Long) {
     ENERGY("Energy & Power", "Power", 0xFFFAAD3F),
     HYDRO("Hydro & Water", "Water", 0xFF38BDF8),
-    AGRI("Aero-Farms & Food", "Food", 0xFF22C55E),
+    AGRI("Kitchen & Foraging", "Food", 0xFF22C55E),
     LIFE_SUPPORT("Atmo & Medical", "Life", 0xFF2DD4BF),
     SECURITY_OPS("Defense & Forge", "Ops", 0xFFF38020)
 }
@@ -36,7 +36,8 @@ enum class RoomType(
     val canMerge: Boolean,
     val maxLevel: Int = 3,
     val baseCapacityPerTile: Int = 2,
-    val drawableKey: String
+    val drawableKey: String,
+    val shutdownPriority: Int = 5
 ) {
     BLAST_GATE(
         title = "Blast Gate",
@@ -44,11 +45,12 @@ enum class RoomType(
         department = Department.SECURITY_OPS,
         primaryStat = StatType.RESOLVE,
         baseCost = 0,
-        powerDrain = 0.15f,
+        powerDrain = 0.25f,
         canMerge = false,
         maxLevel = 3,
         baseCapacityPerTile = 2,
-        drawableKey = "room_gate"
+        drawableKey = "room_gate",
+        shutdownPriority = 10
     ),
     ELEVATOR(
         title = "Lift Shaft",
@@ -56,121 +58,133 @@ enum class RoomType(
         department = null,
         primaryStat = null,
         baseCost = 120,
-        powerDrain = 0.05f,
+        powerDrain = 0.10f,
         canMerge = false,
         maxLevel = 1,
         baseCapacityPerTile = 0,
-        drawableKey = "elevator"
+        drawableKey = "elevator",
+        shutdownPriority = 11
     ),
     POWER_TURBINE(
         title = "Turbine Bay",
         subtitle = "Generates Power (kW)",
         department = Department.ENERGY,
         primaryStat = StatType.RESOLVE,
-        baseCost = 140,
+        baseCost = 150,
         powerDrain = 0f,
         canMerge = true,
-        drawableKey = "room_power"
+        drawableKey = "room_power",
+        shutdownPriority = 99
     ),
     WATER_PURIFIER(
         title = "Hydro-Purifier",
         subtitle = "Purifies Water (L)",
         department = Department.HYDRO,
         primaryStat = StatType.OPTICS,
-        baseCost = 140,
-        powerDrain = 0.28f,
+        baseCost = 150,
+        powerDrain = 0.58f,
         canMerge = true,
-        drawableKey = "room_water"
+        drawableKey = "room_water",
+        shutdownPriority = 8
     ),
     HYDRO_FARM(
-        title = "Aero-Farm",
-        subtitle = "Grows Rations (Food)",
+        title = "Bunker Kitchen",
+        subtitle = "Cooks Raw Food -> Rations",
         department = Department.AGRI,
         primaryStat = StatType.AGILITY,
-        baseCost = 140,
-        powerDrain = 0.28f,
+        baseCost = 150,
+        powerDrain = 0.52f,
         canMerge = true,
-        drawableKey = "room_food"
+        drawableKey = "room_food",
+        shutdownPriority = 7
     ),
     ATMO_SCRUBBER(
         title = "Atmo-Scrubber",
         subtitle = "Purifies Air (O2)",
         department = Department.LIFE_SUPPORT,
         primaryStat = StatType.VITALITY,
-        baseCost = 180,
-        powerDrain = 0.30f,
+        baseCost = 190,
+        powerDrain = 0.62f,
         canMerge = true,
-        drawableKey = "room_comms"
+        drawableKey = "room_comms",
+        shutdownPriority = 9
     ),
     BUNK_QUARTERS(
         title = "Bunk Quarters",
         subtitle = "Housing & Morale",
         department = Department.LIFE_SUPPORT,
         primaryStat = StatType.SAVVY,
-        baseCost = 160,
-        powerDrain = 0.16f,
+        baseCost = 170,
+        powerDrain = 0.28f,
         canMerge = true,
-        drawableKey = "room_living"
+        drawableKey = "room_living",
+        shutdownPriority = 6
     ),
     MED_BAY(
         title = "Med-Bay",
         subtitle = "Synthesizes Med-Gel",
         department = Department.LIFE_SUPPORT,
         primaryStat = StatType.LOGIC,
-        baseCost = 260,
-        powerDrain = 0.35f,
+        baseCost = 280,
+        powerDrain = 0.68f,
         canMerge = true,
-        drawableKey = "room_medbay"
+        drawableKey = "room_medbay",
+        shutdownPriority = 4
     ),
     BIO_LAB(
         title = "Isotope Lab",
         subtitle = "Rad-Flush & Tech",
         department = Department.LIFE_SUPPORT,
         primaryStat = StatType.LOGIC,
-        baseCost = 320,
-        powerDrain = 0.38f,
+        baseCost = 340,
+        powerDrain = 0.78f,
         canMerge = true,
-        drawableKey = "room_medbay"
+        drawableKey = "room_medbay",
+        shutdownPriority = 3
     ),
     FORGE_WORKSHOP(
         title = "Forge Workshop",
         subtitle = "Crafts Gear & Alloy",
         department = Department.SECURITY_OPS,
         primaryStat = StatType.RESOLVE,
-        baseCost = 360,
-        powerDrain = 0.42f,
+        baseCost = 380,
+        powerDrain = 0.85f,
         canMerge = true,
-        drawableKey = "room_workshop"
+        drawableKey = "room_workshop",
+        shutdownPriority = 1
     ),
     COMMS_ARRAY(
         title = "Comms Array",
         subtitle = "Recruits & Morale",
         department = Department.SECURITY_OPS,
         primaryStat = StatType.SAVVY,
-        baseCost = 340,
-        powerDrain = 0.38f,
+        baseCost = 360,
+        powerDrain = 0.65f,
         canMerge = true,
-        drawableKey = "room_comms"
+        drawableKey = "room_comms",
+        shutdownPriority = 2
     ),
     STORAGE_VAULT(
         title = "Cargo Vault",
         subtitle = "Expands Storage Caps",
         department = Department.SECURITY_OPS,
         primaryStat = StatType.VITALITY,
-        baseCost = 220,
-        powerDrain = 0.12f,
+        baseCost = 240,
+        powerDrain = 0.22f,
         canMerge = true,
-        drawableKey = "room_workshop"
+        drawableKey = "room_workshop",
+        shutdownPriority = 5
     ),
     GEO_REACTOR(
         title = "Geo-Reactor",
         subtitle = "Massive Deep Power",
         department = Department.ENERGY,
         primaryStat = StatType.RESOLVE,
-        baseCost = 620,
+        baseCost = 680,
         powerDrain = 0f,
         canMerge = true,
-        drawableKey = "room_power"
+        drawableKey = "room_power",
+        shutdownPriority = 99
     )
 }
 
@@ -247,6 +261,9 @@ data class Survivor(
     val radiation: Float = 0f,
     val morale: Float = 84f,
     val stats: ValorsStats = ValorsStats(),
+    val roomLevels: Map<RoomType, Int> = emptyMap(),
+    val roomXp: Map<RoomType, Float> = emptyMap(),
+    val statXp: Map<StatType, Float> = emptyMap(),
     val assignedRoomId: String? = null,
     val emergencyRoomId: String? = null, // Temporary room during all-hands incident response
     val rank: CommandRank = CommandRank.OPERATIVE,
@@ -284,9 +301,21 @@ data class Survivor(
         return (w.minDamage + w.maxDamage) * 0.5f + effectiveStats().resolve * 0.35f + effectiveStats().optics * 0.2f + rankBonus
     }
 
-    fun xpForNextLevel(): Float = 100f + level * 65f
+    fun xpForNextLevel(): Float = 140f + level * 95f
 
-    fun trainCost(): Int = 45 + level * 20
+    fun trainCost(): Int = 75 + level * 35
+
+    fun roomLevelFor(type: RoomType): Int = roomLevels[type] ?: 0
+
+    fun roomXpForNext(type: RoomType): Float = 45f + roomLevelFor(type) * 35f
+
+    fun statXpForNext(stat: StatType): Float = 65f + stats.get(stat) * 45f
+
+    fun roomFitScore(type: RoomType): Float {
+        val statVal = type.primaryStat?.let { effectiveStats().get(it) } ?: 2
+        val mastery = roomLevelFor(type)
+        return statVal * 2.2f + mastery * 2.5f + level * 0.45f
+    }
 
     fun spriteKey(): String = when {
         rank == CommandRank.DIRECTOR -> "char_director"
@@ -333,12 +362,28 @@ data class BunkerRoom(
     val productionProgress: Float = 0f,
     val readyToCollect: Boolean = false,
     val powered: Boolean = true,
+    val isClosed: Boolean = false,
+    val efficiencyPct: Int = 100,
     val rushRiskBonus: Float = 0f,
     val incident: RoomIncident? = null
 ) {
     val endColExclusive: Int get() = startCol + width
     val maxWorkers: Int get() = if (type == RoomType.ELEVATOR) 0 else type.baseCapacityPerTile * width
     val needsRepair: Boolean get() = integrity < 99.5f
+
+    fun rawFoodPerCycle(): Float = if (type == RoomType.HYDRO_FARM) 10f * width else 0f
+
+    fun recommendedStatPerWorker(): Int = when (level) {
+        1 -> 3
+        2 -> 5
+        else -> 7
+    }
+
+    fun recommendedRoomLevel(): Int = when (level) {
+        1 -> 0
+        2 -> 2
+        else -> 4
+    }
 
     fun repairCost(): Int = ((100f - integrity) * 0.6f * width).toInt().coerceAtLeast(10)
 
@@ -363,15 +408,23 @@ data class ExpeditionLogEntry(
     val isLoot: Boolean = false
 )
 
+enum class ExpeditionMission(val title: String, val subtitle: String) {
+    HUNT_GATHER("Hunt & Gather", "Raw Food & Water"),
+    SCAVENGE("Scavenge", "Scrap, Alloy & Gear")
+}
+
 @Serializable
 data class WastelandExpedition(
     val id: String,
     val survivorId: String,
+    val mission: ExpeditionMission = ExpeditionMission.SCAVENGE,
     val elapsedSeconds: Float = 0f,
     val returning: Boolean = false,
     val returnSecondsRemaining: Float = 0f,
     val medGelCount: Int = 2,
     val radFlushCount: Int = 1,
+    val foundRawFood: Int = 0,
+    val foundWater: Int = 0,
     val foundScrap: Int = 0,
     val foundAlloy: Int = 0,
     val foundTech: Int = 0,
@@ -426,22 +479,24 @@ enum class WeatherKind(val label: String) {
 @Serializable
 data class BunkerState(
     val bunkerCode: String = "CITADEL-09",
-    val power: Float = 180f,
-    val maxPower: Float = 240f,
-    val water: Float = 160f,
-    val maxWater: Float = 220f,
-    val food: Float = 160f,
-    val maxFood: Float = 220f,
-    val oxygen: Float = 190f,
-    val maxOxygen: Float = 220f,
-    val scrap: Int = 560,
-    val alloy: Int = 20,
-    val techParts: Int = 10,
-    val medGel: Int = 6,
-    val maxMedGel: Int = 15,
-    val radFlush: Int = 5,
-    val maxRadFlush: Int = 15,
-    val supplyCrates: Int = 1,
+    val power: Float = 68f,
+    val maxPower: Float = 140f,
+    val water: Float = 56f,
+    val maxWater: Float = 120f,
+    val food: Float = 48f,
+    val maxFood: Float = 120f,
+    val rawFood: Float = 18f,
+    val maxRawFood: Float = 80f,
+    val oxygen: Float = 74f,
+    val maxOxygen: Float = 130f,
+    val scrap: Int = 210,
+    val alloy: Int = 8,
+    val techParts: Int = 4,
+    val medGel: Int = 3,
+    val maxMedGel: Int = 12,
+    val radFlush: Int = 2,
+    val maxRadFlush: Int = 12,
+    val supplyCrates: Int = 0,
     val rooms: List<BunkerRoom> = emptyList(),
     val rocks: List<RockCell> = emptyList(),
     val survivors: List<Survivor> = emptyList(),
@@ -454,10 +509,10 @@ data class BunkerState(
     val weatherTimer: Float = 75f,
     // Minimum 5 minutes (300s) real-time before first/next random threat!
     val incidentCooldown: Float = 320f,
-    val recruitTimer: Float = 45f,
+    val recruitTimer: Float = 95f,
     val soundEnabled: Boolean = true,
     // Autonomous leadership standing orders (run via your Director + Dept Chiefs!)
-    val autoSustainEnabled: Boolean = true,
+    val autoSustainEnabled: Boolean = false,
     val autoAcceptAway: Boolean = true,
     val autoCollectAway: Boolean = true,
     val lastSavedEpochMs: Long = 0L,
@@ -491,14 +546,18 @@ data class BunkerState(
         }
 
     val powerDemandPerSec: Float
-        get() = rooms.sumOf { (it.type.powerDrain * it.width * (1f + (it.level - 1) * 0.15f)).toDouble() }.toFloat()
+        get() = rooms.sumOf { (it.type.powerDrain * it.width * (1f + (it.level - 1) * 0.28f)).toDouble() }.toFloat()
+
+    val activePowerDemandPerSec: Float
+        get() = rooms.filter { it.powered && !it.isClosed }
+            .sumOf { (it.type.powerDrain * it.width * (1f + (it.level - 1) * 0.28f)).toDouble() }.toFloat()
 
     val foodDemandPerSec: Float
-        get() = activeSurvivors.size * 0.17f
+        get() = activeSurvivors.size * 0.26f
 
     val waterDemandPerSec: Float
-        get() = activeSurvivors.size * 0.18f
+        get() = activeSurvivors.size * 0.28f
 
     val oxygenDemandPerSec: Float
-        get() = activeSurvivors.size * 0.13f + rooms.count { it.incident?.type == IncidentType.FIRE } * 0.9f
+        get() = activeSurvivors.size * 0.19f + rooms.count { it.incident?.type == IncidentType.FIRE } * 1.1f
 }

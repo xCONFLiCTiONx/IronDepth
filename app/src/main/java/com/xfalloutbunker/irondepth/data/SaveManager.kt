@@ -71,6 +71,7 @@ class SaveManager(context: Context) {
         var power = state.power
         var water = state.water
         var food = state.food
+        var rawFood = state.rawFood
         var oxygen = state.oxygen
         var scrap = state.scrap
         var alloy = state.alloy
@@ -80,8 +81,8 @@ class SaveManager(context: Context) {
         val inventory = state.inventory.toMutableList()
         val survivors = state.survivors.toMutableList()
 
-        // 1. Offline room progression
-        val cyclesCompleted = (elapsedSec / 40f).toInt().coerceIn(1, 24)
+        // 1. Offline room progression (deliberately slower & raw-food-gated for Kitchen)
+        val cyclesCompleted = (elapsedSec / 95f).toInt().coerceIn(0, 10)
         var collectedPower = 0
         var collectedWater = 0
         var collectedFood = 0
@@ -98,55 +99,64 @@ class SaveManager(context: Context) {
                 RoomType.ATMO_SCRUBBER, RoomType.MED_BAY,
                 RoomType.BIO_LAB, RoomType.FORGE_WORKSHOP
             )
-            if (hasWorkers && room.powered && isProd) {
-                if (state.autoCollectAway) {
-                    val mult = room.width * (1f + (room.level - 1) * 0.45f) * min(cyclesCompleted, 6)
+            if (hasWorkers && room.powered && isProd && cyclesCompleted > 0) {
+                if (room.type == RoomType.HYDRO_FARM && rawFood < room.rawFoodPerCycle()) {
+                    room.copy(isClosed = true, readyToCollect = false)
+                } else if (state.autoCollectAway) {
+                    val cycles = min(cyclesCompleted, 4)
+                    val mult = room.width * (1f + (room.level - 1) * 0.35f) * cycles
                     when (room.type) {
                         RoomType.POWER_TURBINE -> {
-                            val amt = (34f * mult).toInt()
+                            val amt = (20f * mult).toInt()
                             power = (power + amt).coerceAtMost(state.maxPower)
                             collectedPower += amt
                         }
                         RoomType.GEO_REACTOR -> {
-                            val amt = (68f * mult).toInt()
+                            val amt = (42f * mult).toInt()
                             power = (power + amt).coerceAtMost(state.maxPower)
                             collectedPower += amt
                         }
                         RoomType.WATER_PURIFIER -> {
-                            val amt = (30f * mult).toInt()
+                            val amt = (16f * mult).toInt()
                             water = (water + amt).coerceAtMost(state.maxWater)
                             collectedWater += amt
                         }
                         RoomType.HYDRO_FARM -> {
-                            val amt = (30f * mult).toInt()
-                            food = (food + amt).coerceAtMost(state.maxFood)
-                            collectedFood += amt
+                            val rawNeededPer = room.rawFoodPerCycle().coerceAtLeast(1f)
+                            val affordableCycles = min(cycles, (rawFood / rawNeededPer).toInt())
+                            if (affordableCycles > 0) {
+                                rawFood = (rawFood - rawNeededPer * affordableCycles).coerceAtLeast(0f)
+                                val amt = (22f * room.width * (1f + (room.level - 1) * 0.35f) * affordableCycles).toInt()
+                                food = (food + amt).coerceAtMost(state.maxFood)
+                                collectedFood += amt
+                            }
                         }
                         RoomType.ATMO_SCRUBBER -> {
-                            val amt = (34f * mult).toInt()
+                            val amt = (18f * mult).toInt()
                             oxygen = (oxygen + amt).coerceAtMost(state.maxOxygen)
                             collectedO2 += amt
                         }
                         RoomType.MED_BAY -> {
-                            val amt = (room.width * room.level * min(cyclesCompleted, 3))
+                            val amt = (room.width * room.level * min(cyclesCompleted, 2))
                             medGel = (medGel + amt).coerceAtMost(state.maxMedGel)
                             collectedMeds += amt
                         }
                         RoomType.BIO_LAB -> {
-                            val amt = (room.width * room.level * min(cyclesCompleted, 3))
+                            val amt = (room.width * room.level * min(cyclesCompleted, 2))
                             radFlush = (radFlush + amt).coerceAtMost(state.maxRadFlush)
-                            techParts += min(cyclesCompleted, 3)
+                            techParts += min(cyclesCompleted, 2)
                             collectedMeds += amt
                         }
                         RoomType.FORGE_WORKSHOP -> {
-                            alloy += (2 * room.width * min(cyclesCompleted, 4))
+                            alloy += (1 * room.width * min(cyclesCompleted, 3))
                         }
                         else -> Unit
                     }
-                    val sc = (6 + room.width * 4) * min(cyclesCompleted, 6)
+                    val sc = (3 + room.width * 2) * cycles
                     scrap += sc
                     collectedScrap += sc
-                    room.copy(productionProgress = 0.25f, readyToCollect = false)
+                    val kitchenClosed = room.type == RoomType.HYDRO_FARM && rawFood < room.rawFoodPerCycle()
+                    room.copy(productionProgress = 0.2f, readyToCollect = false, isClosed = kitchenClosed)
                 } else {
                     readyCount++
                     room.copy(productionProgress = 1f, readyToCollect = true)
@@ -250,6 +260,8 @@ class SaveManager(context: Context) {
                     scrap += exp.foundScrap
                     alloy += exp.foundAlloy
                     techParts += exp.foundTech
+                    rawFood = (rawFood + exp.foundRawFood).coerceAtMost(state.maxRawFood)
+                    water = (water + exp.foundWater).coerceAtMost(state.maxWater)
                     medGel = (medGel + exp.medGelCount).coerceAtMost(state.maxMedGel)
                     radFlush = (radFlush + exp.radFlushCount).coerceAtMost(state.maxRadFlush)
                     inventory += exp.foundGear
@@ -268,13 +280,23 @@ class SaveManager(context: Context) {
                     remainingExpeditions += exp.copy(returnSecondsRemaining = rem)
                 }
             } else {
-                val bonusEvents = (elapsedSec / 60f).toInt().coerceAtMost(14)
-                remainingExpeditions += exp.copy(
-                    elapsedSeconds = exp.elapsedSeconds + elapsedSec,
-                    foundScrap = exp.foundScrap + bonusEvents * 24,
-                    foundAlloy = exp.foundAlloy + bonusEvents / 2,
-                    foundTech = exp.foundTech + bonusEvents / 3
-                )
+                val bonusEvents = (elapsedSec / 75f).toInt().coerceAtMost(10)
+                if (exp.mission == ExpeditionMission.HUNT_GATHER) {
+                    remainingExpeditions += exp.copy(
+                        elapsedSeconds = exp.elapsedSeconds + elapsedSec,
+                        foundRawFood = exp.foundRawFood + bonusEvents * 5,
+                        foundWater = exp.foundWater + bonusEvents * 3,
+                        foundScrap = exp.foundScrap + bonusEvents * 5
+                    )
+                } else {
+                    remainingExpeditions += exp.copy(
+                        elapsedSeconds = exp.elapsedSeconds + elapsedSec,
+                        foundScrap = exp.foundScrap + bonusEvents * 16,
+                        foundAlloy = exp.foundAlloy + bonusEvents / 3,
+                        foundTech = exp.foundTech + bonusEvents / 4,
+                        foundRawFood = exp.foundRawFood + bonusEvents
+                    )
+                }
             }
         }
         if (autoCollectedExps > 0) lines += "Auto-Collected $autoCollectedExps returning expedition(s)."
@@ -284,6 +306,7 @@ class SaveManager(context: Context) {
             power = power,
             water = water,
             food = food,
+            rawFood = rawFood,
             oxygen = oxygen,
             scrap = scrap,
             alloy = alloy,

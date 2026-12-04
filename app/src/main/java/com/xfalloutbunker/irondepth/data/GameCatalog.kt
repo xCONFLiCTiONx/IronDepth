@@ -53,15 +53,15 @@ object GameCatalog {
         TechNode(
             id = "solar_surface_array",
             title = "Surface Solar Array",
-            description = "Passive +1.8 kW/s Power trickle from canyon collectors.",
+            description = "Passive +0.9 kW/s Power trickle from canyon collectors.",
             costScrap = 360,
             costTech = 8,
             costAlloy = 16
         ),
         TechNode(
             id = "rad_resistant_crops",
-            title = "Bio-Shielded Crops",
-            description = "Aero-Farms & Hydro-Purifiers produce +25% more resources.",
+            title = "Nutrient Preservation",
+            description = "Bunker Kitchens & Hydro-Purifiers produce +25% more rations & water.",
             costScrap = 400,
             costTech = 9,
             costAlloy = 12
@@ -187,6 +187,15 @@ object GameCatalog {
         "Spotted dust crawlers on the mesa rim and kept low.",
         "Found a sealed logistics locker under a highway overpass.",
         "Mapped a fresh geothermal fissure for Sector Command."
+    )
+
+    val huntingEncounters = listOf(
+        "Tracked wild canyon hares along a dry creekbed.",
+        "Foraged edible blind-cap fungi in a cool basalt hollow.",
+        "Set snare traps near a wind-carved arroyo.",
+        "Harvested cactus tubers and clean condensation from a rock seep.",
+        "Spotted a herd of dust-goats grazing near the old highway.",
+        "Checked mossy cisterns for edible roots and potable runoff."
     )
 
     val buildableRooms: List<RoomType> = listOf(
@@ -327,20 +336,20 @@ object GameCatalog {
         val gate = BunkerRoom(id = "r_gate", type = RoomType.BLAST_GATE, floor = 0, startCol = 0, width = 2, level = 1)
         val elev0 = BunkerRoom(id = "r_e0", type = RoomType.ELEVATOR, floor = 0, startCol = ELEVATOR_DEFAULT_COL, width = 1)
         val elev1 = BunkerRoom(id = "r_e1", type = RoomType.ELEVATOR, floor = 1, startCol = ELEVATOR_DEFAULT_COL, width = 1)
-        val power = BunkerRoom(id = "r_pow", type = RoomType.POWER_TURBINE, floor = 0, startCol = 3, width = 2, productionProgress = 1f, readyToCollect = true)
-        val bunks = BunkerRoom(id = "r_bunk", type = RoomType.BUNK_QUARTERS, floor = 0, startCol = 5, width = 1)
-        val water = BunkerRoom(id = "r_wat", type = RoomType.WATER_PURIFIER, floor = 1, startCol = 0, width = 2, productionProgress = 0.65f)
-        val farm = BunkerRoom(id = "r_farm", type = RoomType.HYDRO_FARM, floor = 1, startCol = 3, width = 2, productionProgress = 0.55f)
-        val scrubber = BunkerRoom(id = "r_air", type = RoomType.ATMO_SCRUBBER, floor = 1, startCol = 5, width = 1, productionProgress = 0.60f)
+        val power = BunkerRoom(id = "r_pow", type = RoomType.POWER_TURBINE, floor = 0, startCol = 3, width = 1, productionProgress = 0.55f)
+        val bunks = BunkerRoom(id = "r_bunk", type = RoomType.BUNK_QUARTERS, floor = 0, startCol = 4, width = 1)
+        val water = BunkerRoom(id = "r_wat", type = RoomType.WATER_PURIFIER, floor = 1, startCol = 1, width = 1, productionProgress = 0.35f)
+        val kitchen = BunkerRoom(id = "r_farm", type = RoomType.HYDRO_FARM, floor = 1, startCol = 3, width = 1, productionProgress = 0.30f)
+        val scrubber = BunkerRoom(id = "r_air", type = RoomType.ATMO_SCRUBBER, floor = 1, startCol = 4, width = 1, productionProgress = 0.40f)
 
-        val rooms = listOf(gate, elev0, elev1, power, bunks, water, farm, scrubber)
+        val rooms = listOf(gate, elev0, elev1, power, bunks, water, kitchen, scrubber)
 
         // Scatter deep bedrock boulders on lower floors for excavation
         val rocks = mutableListOf<RockCell>()
         for (f in 2 until GRID_FLOORS) {
             for (c in 0 until GRID_COLS) {
                 if (c != ELEVATOR_DEFAULT_COL && rng.nextFloat() < 0.34f) {
-                    rocks += RockCell(floor = f, col = c, clearCost = 60 + f * 35)
+                    rocks += RockCell(floor = f, col = c, clearCost = 75 + f * 40)
                 }
             }
         }
@@ -350,62 +359,57 @@ object GameCatalog {
                 name = "Elena Voss",
                 rank = CommandRank.DIRECTOR,
                 ledDepartment = Department.ENERGY,
-                stats = ValorsStats(vitality = 5, agility = 4, logic = 5, optics = 4, resolve = 7, savvy = 6),
+                stats = ValorsStats(vitality = 3, agility = 2, logic = 4, optics = 3, resolve = 4, savvy = 4),
+                roomLevels = mapOf(RoomType.POWER_TURBINE to 1),
                 assignedRoomId = power.id,
-                worldX = 3.7f, targetX = 3.7f, worldFloor = 0f, targetFloor = 0,
-                weapon = randomGear(ItemRarity.RARE, rng).copy(kind = GearKind.WEAPON, name = "Kestrel Rail Carbine", minDamage = 11, maxDamage = 16),
-                outfit = randomGear(ItemRarity.EPIC, rng).copy(kind = GearKind.OUTFIT, name = "Director Coat", outfitColorHex = 0xFFB45309, statBonuses = mapOf(StatType.RESOLVE to 2, StatType.SAVVY to 2))
+                worldX = 3.35f, targetX = 3.35f, worldFloor = 0f, targetFloor = 0,
+                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Voltaic Arc Pistol", minDamage = 6, maxDamage = 9),
+                outfit = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Director Coat", outfitColorHex = 0xFFB45309, statBonuses = mapOf(StatType.RESOLVE to 1, StatType.SAVVY to 1))
             ),
             generateSurvivor(rng).copy(
                 name = "Marcus Hale",
                 rank = CommandRank.DEPUTY,
                 ledDepartment = Department.ENERGY,
-                stats = ValorsStats(vitality = 5, agility = 4, logic = 4, optics = 5, resolve = 6, savvy = 5),
+                stats = ValorsStats(vitality = 3, agility = 2, logic = 3, optics = 2, resolve = 4, savvy = 3),
                 assignedRoomId = power.id,
-                worldX = 4.4f, targetX = 4.4f, worldFloor = 0f, targetFloor = 0,
-                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Voltaic Arc Pistol", minDamage = 6, maxDamage = 9)
+                worldX = 3.65f, targetX = 3.65f, worldFloor = 0f, targetFloor = 0,
+                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Pneumatic Wrench", minDamage = 4, maxDamage = 7)
             ),
             generateSurvivor(rng).copy(
                 name = "Sora Sato",
                 rank = CommandRank.DEPT_CHIEF,
                 ledDepartment = Department.HYDRO,
-                stats = ValorsStats(vitality = 4, agility = 4, logic = 5, optics = 7, resolve = 3, savvy = 5),
+                stats = ValorsStats(vitality = 2, agility = 3, logic = 5, optics = 4, resolve = 2, savvy = 3),
+                roomLevels = mapOf(RoomType.WATER_PURIFIER to 1),
                 assignedRoomId = water.id,
-                worldX = 0.9f, targetX = 0.9f, worldFloor = 1f, targetFloor = 1,
-                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Voltaic Arc Pistol", minDamage = 6, maxDamage = 9),
-                outfit = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Hydro Coat", outfitColorHex = 0xFF0E7490, statBonuses = mapOf(StatType.OPTICS to 2))
+                worldX = 1.5f, targetX = 1.5f, worldFloor = 1f, targetFloor = 1,
+                outfit = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Hydro Coat", outfitColorHex = 0xFF0E7490, statBonuses = mapOf(StatType.OPTICS to 1))
             ),
             generateSurvivor(rng).copy(
                 name = "Dante Reyes",
                 rank = CommandRank.DEPT_CHIEF,
                 ledDepartment = Department.AGRI,
-                stats = ValorsStats(vitality = 4, agility = 7, logic = 3, optics = 4, resolve = 4, savvy = 4),
-                assignedRoomId = farm.id,
-                worldX = 3.9f, targetX = 3.9f, worldFloor = 1f, targetFloor = 1,
-                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Pneumatic Wrench", minDamage = 5, maxDamage = 8)
+                stats = ValorsStats(vitality = 3, agility = 4, logic = 2, optics = 4, resolve = 2, savvy = 2),
+                roomLevels = mapOf(RoomType.HYDRO_FARM to 1),
+                assignedRoomId = kitchen.id,
+                worldX = 3.5f, targetX = 3.5f, worldFloor = 1f, targetFloor = 1
             ),
             generateSurvivor(rng).copy(
                 name = "Nadia Keller",
                 rank = CommandRank.DEPT_CHIEF,
                 ledDepartment = Department.LIFE_SUPPORT,
-                stats = ValorsStats(vitality = 7, agility = 4, logic = 5, optics = 3, resolve = 4, savvy = 5),
+                stats = ValorsStats(vitality = 4, agility = 2, logic = 3, optics = 2, resolve = 3, savvy = 3),
                 assignedRoomId = scrubber.id,
-                worldX = 5.45f, targetX = 5.45f, worldFloor = 1f, targetFloor = 1,
-                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Voltaic Arc Pistol", minDamage = 6, maxDamage = 9)
+                worldX = 4.5f, targetX = 4.5f, worldFloor = 1f, targetFloor = 1
             ),
             generateSurvivor(rng).copy(
                 name = "Cole Mercer",
                 rank = CommandRank.DEPT_CHIEF,
                 ledDepartment = Department.SECURITY_OPS,
-                stats = ValorsStats(vitality = 6, agility = 5, logic = 3, optics = 5, resolve = 6, savvy = 4),
+                stats = ValorsStats(vitality = 4, agility = 4, logic = 2, optics = 4, resolve = 3, savvy = 2),
                 assignedRoomId = gate.id,
                 worldX = 1.0f, targetX = 1.0f, worldFloor = 0f, targetFloor = 0,
-                weapon = randomGear(ItemRarity.RARE, rng).copy(kind = GearKind.WEAPON, name = "Kestrel Rail Carbine", minDamage = 11, maxDamage = 16),
-                outfit = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Bastion Armor", outfitColorHex = 0xFF334155, statBonuses = mapOf(StatType.RESOLVE to 2))
-            ),
-            generateSurvivor(rng, waitingAtGate = true).copy(
-                name = "Kael Thorne",
-                stats = ValorsStats(vitality = 5, agility = 5, logic = 4, optics = 4, resolve = 5, savvy = 5)
+                weapon = randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.WEAPON, name = "Voltaic Arc Pistol", minDamage = 6, maxDamage = 9)
             )
         )
 
@@ -414,8 +418,7 @@ object GameCatalog {
             rocks = rocks,
             survivors = starters,
             inventory = listOf(
-                randomGear(ItemRarity.RARE, rng).copy(kind = GearKind.WEAPON, name = "Kestrel Rail Carbine", minDamage = 11, maxDamage = 16),
-                randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Aegis Field Vest", outfitColorHex = 0xFF334155, statBonuses = mapOf(StatType.VITALITY to 2))
+                randomGear(ItemRarity.COMMON, rng).copy(kind = GearKind.OUTFIT, name = "Aegis Field Vest", outfitColorHex = 0xFF334155, statBonuses = mapOf(StatType.VITALITY to 1))
             ),
             objectives = initialObjectives(),
             lastSavedEpochMs = System.currentTimeMillis()

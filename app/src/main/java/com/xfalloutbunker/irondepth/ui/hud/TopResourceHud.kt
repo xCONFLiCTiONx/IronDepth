@@ -32,6 +32,8 @@ fun TopResourceHud(
     val isCompactPortrait = screenWidthDp < 520
     val activeIncidents = state.rooms.filter { it.incident != null }
     val respondersCount = state.survivors.count { it.emergencyRoomId != null }
+    val offlineRoomsCount = state.rooms.count { !it.powered }
+    val closedKitchensCount = state.rooms.count { it.type == com.xfalloutbunker.irondepth.data.RoomType.HYDRO_FARM && it.isClosed }
 
     Column(
         modifier = modifier
@@ -65,6 +67,29 @@ fun TopResourceHud(
                     fontWeight = FontWeight.Bold
                 )
             }
+        } else if (offlineRoomsCount > 0 || closedKitchensCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (offlineRoomsCount > 0) IronColors.DangerContainer else IronColors.AccentContainer)
+                    .border(1.dp, if (offlineRoomsCount > 0) IronColors.Danger else IronColors.Accent, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val msg = when {
+                    offlineRoomsCount > 0 && closedKitchensCount > 0 -> "LOW POWER ($offlineRoomsCount offline) • KITCHEN CLOSED (No Raw Food)"
+                    offlineRoomsCount > 0 -> "POWER SHORTAGE: $offlineRoomsCount room${if (offlineRoomsCount > 1) "s" else ""} shut down"
+                    else -> "KITCHEN CLOSED: Out of Raw Food — Send a Hunter!"
+                }
+                Text(
+                    text = msg,
+                    color = if (offlineRoomsCount > 0) IronColors.Danger else IronColors.AccentBright,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
         }
         if (isCompactPortrait) {
             // Row 1 (384dp portrait optimized): Population, Morale, Scrap, Alloy/Tech, Meds
@@ -93,6 +118,11 @@ fun TopResourceHud(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    CompactPill(
+                        icon = Icons.Rounded.Restaurant,
+                        text = "Raw ${state.rawFood.toInt()}",
+                        tint = if (state.rawFood < 10f) IronColors.Danger else IronColors.Success
+                    )
                     CompactPill(
                         icon = Icons.Rounded.Hexagon,
                         text = "${state.scrap}",
@@ -165,6 +195,11 @@ fun TopResourceHud(
                 ResourceMeterBar(Icons.Rounded.WaterDrop, state.water, state.maxWater, 0.16f, IronColors.Water, Modifier.weight(1f))
                 ResourceMeterBar(Icons.Rounded.Eco, state.food, state.maxFood, 0.16f, IronColors.Success, Modifier.weight(1f))
                 ResourceMeterBar(Icons.Rounded.Air, state.oxygen, state.maxOxygen, 0.18f, IronColors.Oxygen, Modifier.weight(1f))
+                CompactPill(
+                    icon = Icons.Rounded.Restaurant,
+                    text = "Raw ${state.rawFood.toInt()}",
+                    tint = if (state.rawFood < 10f) IronColors.Danger else IronColors.Success
+                )
                 CompactPill(Icons.Rounded.Hexagon, "${state.scrap}", IronColors.Gold)
                 CompactPill(Icons.Rounded.Memory, "${state.alloy}/${state.techParts}", IronColors.TextMuted)
             }

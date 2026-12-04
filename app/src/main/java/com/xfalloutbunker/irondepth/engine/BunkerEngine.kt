@@ -173,28 +173,46 @@ class BunkerEngine(
         val hasBulkheads = "reinforced_bulkheads" in s.unlockedTechIds
         val hasExo = "exo_fabrication" in s.unlockedTechIds
 
-        val solarGain = if (hasSolar) 1.8f * dt else 0f
-        val newPower = (s.power + solarGain - s.powerDemandPerSec * dt).coerceIn(0f, s.maxPower)
+        val solarGain = if (hasSolar) 0.9f * dt else 0f
+        val newPower = (s.power + solarGain - s.activePowerDemandPerSec * dt).coerceIn(0f, s.maxPower)
         val newWater = (s.water - s.waterDemandPerSec * dt).coerceIn(0f, s.maxWater)
         val newFood = (s.food - s.foodDemandPerSec * dt).coerceIn(0f, s.maxFood)
         val o2Mult = if (hasDeepVent) 0.65f else 1f
-        val newOxygen = (s.oxygen - s.oxygenDemandPerSec * o2Mult * dt).coerceIn(0f, s.maxOxygen)
+        val newOxygen = (s.oxygen - s.oxygenDemandPerSec * o2Mult * dt).coerceAtLeast(0f).coerceAtMost(s.maxOxygen)
 
         s = s.copy(power = newPower, water = newWater, food = newFood, oxygen = newOxygen)
 
-        // 2. Power allocation (rooms shut down if power is critically low)
-        val powerThreshold = (s.maxPower * 0.14f).coerceAtLeast(18f)
-        val lowPower = s.power < powerThreshold
+        // 2. Progressive Power Allocation (rooms shut down in priority order when electricity is short)
         val updatedRooms = s.rooms.toMutableList()
-        val poweredRoomsCount = if (lowPower) (updatedRooms.size / 2).coerceAtLeast(2) else updatedRooms.size
+        val powerCritThreshold = (s.maxPower * 0.20f).coerceAtLeast(16f)
+        val nonPowerIndices = updatedRooms.indices
+            .filter {
+                val t = updatedRooms[it].type
+                t != RoomType.POWER_TURBINE && t != RoomType.GEO_REACTOR && t != RoomType.ELEVATOR && t != RoomType.BLAST_GATE
+            }
+            .sortedBy { updatedRooms[it].type.shutdownPriority }
 
-        val moraleBonus = 1f + ((s.averageMorale - 50) / 250f).coerceIn(-0.15f, 0.25f)
+        val offlineRoomIndices = mutableSetOf<Int>()
+        if (s.power <= 0.5f) {
+            // Complete blackout: all non-generator operational rooms shut down!
+            offlineRoomIndices.addAll(nonPowerIndices)
+        } else if (s.power < powerCritThreshold && nonPowerIndices.isNotEmpty()) {
+            // Brownout: shut down lowest-priority rooms proportionally to power deficit
+            val ratio = (s.power / powerCritThreshold).coerceIn(0f, 1f)
+            val keepCount = (nonPowerIndices.size * ratio).toInt().coerceIn(0, nonPowerIndices.size)
+            val shutCount = (nonPowerIndices.size - keepCount).coerceAtLeast(1)
+            for (k in 0 until shutCount) {
+                offlineRoomIndices.add(nonPowerIndices[k])
+            }
+        }
+
+        val moraleBonus = 1f + ((s.averageMorale - 50) / 280f).coerceIn(-0.18f, 0.20f)
         val hasDirector = s.director != null
         val hasDeputy = s.deputy != null
-        val commandEfficiency = 1f + (if (hasDirector) 0.12f else 0f) + (if (hasDeputy) 0.15f else 0f)
+        val commandEfficiency = 1f + (if (hasDirector) 0.08f else 0f) + (if (hasDeputy) 0.08f else 0f)
         val autoActive = s.autoSustainEnabled && (hasDirector || hasDeputy)
 
-        // 3. Room production, integrity repair & incident ticks
+        // 3. Room production, kitchen raw-food gating, integrity repair & incident ticks
         val roomsToSpreadTo = mutableListOf<Pair<Int, IncidentType>>()
         var scrapDelta = 0
         var alloyDelta = 0
@@ -204,13 +222,14 @@ class BunkerEngine(
         var powerGain = 0f
         var waterGain = 0f
         var foodGain = 0f
+        var rawFoodUsed = 0f
         var oxygenGain = 0f
         var incidentsResolvedDelta = 0
 
         for (i in updatedRooms.indices) {
             var room = updatedRooms[i]
             val isPowerGen = room.type == RoomType.POWER_TURBINE || room.type == RoomType.GEO_REACTOR
-            val isPowered = isPowerGen || !lowPower || i < poweredRoomsCount
+            val isPowered = isPowerGen || (i !in offlineRoomIndices)
             val workers = s.survivors.filter {
                 it.assignedRoomId == room.id && it.emergencyRoomId == null && it.state == SurvivorState.WORKING
             }
@@ -218,8 +237,12 @@ class BunkerEngine(
                 s.chiefFor(dept) != null || (hasDirector && s.director?.ledDepartment == dept)
             } ?: hasDirector
 
+            // Kitchen closes if there is not enough Raw Food to cook!
+            val availableRawFood = (s.rawFood - rawFoodUsed).coerceAtLeast(0f)
+            val isKitchenClosed = room.type == RoomType.HYDRO_FARM && availableRawFood < room.rawFoodPerCycle()
+
             // Decay rush risk slowly
-            val decayedRisk = (room.rushRiskBonus - dt * 0.45f).coerceAtLeast(0f)
+            val decayedRisk = (room.rushRiskBonus - dt * 0.40f).coerceAtLeast(0f)
 
             // Handle active incident
             var incident = room.incident
@@ -236,7 +259,6 @@ class BunkerEngine(
                 }.toFloat() + (if (room.type == RoomType.BLAST_GATE) room.level * 3.5f else 0.8f)
 
                 val newHp = incident.hp - dps * dt
-                // Gentle structural wear while incident burns (never permanently destroys room — floors at 20%!)
                 integrity = (integrity - dt * 1.1f).coerceAtLeast(20f)
                 val spreadMult = if (hasBulkheads) 0.45f else 0.85f
                 val newSpread = incident.spreadTimer - dt * spreadMult
@@ -244,7 +266,7 @@ class BunkerEngine(
                 if (newHp <= 0f) {
                     incident = null
                     incidentsResolvedDelta++
-                    val bounty = 55 + room.level * 30
+                    val bounty = 40 + room.level * 22
                     scrapDelta += bounty
                     pushFloat("+$bounty SCRAP (SECURED)", room.startCol + room.width * 0.5f, room.floor.toFloat(), 0xFF22C55E)
                     sound.playCollect()
@@ -257,37 +279,36 @@ class BunkerEngine(
                     }
                 }
             } else if (integrity < 100f) {
-                // Autonomous crew repair once threat is cleared!
-                val repairRate = (if (workers.isNotEmpty()) 4.5f else 2.2f) * (if (autoActive || deptHasLeader) 1.6f else 1f)
+                val repairRate = (if (workers.isNotEmpty()) 3.5f else 1.5f) * (if (autoActive || deptHasLeader) 1.4f else 1f)
                 integrity = (integrity + repairRate * dt).coerceAtMost(100f)
             }
 
-            // Production progress
+            // Compute live room efficiency based on crew count, primary stat, room mastery & global level
+            val efficiency = computeRoomEfficiency(room, workers)
+            val efficiencyPct = (efficiency * 100f).toInt()
+
+            // Production progress (slower, strategic, gated by power, staffing, skill, and raw food for Kitchen)
             var prog = room.productionProgress
-            var ready = room.readyToCollect
+            var ready = if (isKitchenClosed) false else room.readyToCollect
             val integrityMult = (0.55f + 0.45f * (integrity / 100f))
-            if (incident == null && isPowered && workers.isNotEmpty() && isProducer(room.type)) {
-                val statType = room.type.primaryStat ?: StatType.RESOLVE
-                val totalStat = workers.sumOf { it.effectiveStats().get(statType) }
+            if (incident == null && isPowered && !isKitchenClosed && workers.isNotEmpty() && isProducer(room.type)) {
                 val baseSpeed = when (room.type) {
-                    RoomType.POWER_TURBINE -> 0.056f
-                    RoomType.GEO_REACTOR -> 0.072f
-                    RoomType.WATER_PURIFIER -> 0.052f
-                    RoomType.HYDRO_FARM -> 0.052f
-                    RoomType.ATMO_SCRUBBER -> 0.058f
-                    RoomType.MED_BAY -> 0.028f
-                    RoomType.BIO_LAB -> 0.026f
-                    RoomType.FORGE_WORKSHOP -> 0.028f
+                    RoomType.POWER_TURBINE -> 0.022f
+                    RoomType.GEO_REACTOR -> 0.028f
+                    RoomType.WATER_PURIFIER -> 0.020f
+                    RoomType.HYDRO_FARM -> 0.021f
+                    RoomType.ATMO_SCRUBBER -> 0.022f
+                    RoomType.MED_BAY -> 0.014f
+                    RoomType.BIO_LAB -> 0.013f
+                    RoomType.FORGE_WORKSHOP -> 0.014f
                     else -> 0f
                 }
-                val levelSpeed = 1f + (room.level - 1) * 0.30f
-                val statSpeed = 0.72f + totalStat * 0.09f
-                val leaderBoost = if (deptHasLeader) 1.22f else 1f
+                val levelSpeed = 1f + (room.level - 1) * 0.22f
+                val leaderBoost = if (deptHasLeader) 1.12f else 1f
                 val overclockMult = if (hasAutoDrones) 1.25f else 1f
-                prog = (prog + baseSpeed * levelSpeed * statSpeed * moraleBonus * commandEfficiency * leaderBoost * overclockMult * integrityMult * dt).coerceAtMost(1f)
+                prog = (prog + baseSpeed * levelSpeed * efficiency * moraleBonus * commandEfficiency * leaderBoost * overclockMult * integrityMult * dt).coerceAtMost(1f)
                 if (prog >= 1f) {
                     if (autoActive && deptHasLeader) {
-                        // Autonomous self-sustaining harvest via Director + Dept Chief!
                         val yieldAmt = computeRoomYield(room, hasRadCrops)
                         val cx = room.startCol + room.width * 0.5f
                         val fy = room.floor.toFloat()
@@ -301,8 +322,12 @@ class BunkerEngine(
                                 pushFloat("+${yieldAmt.toInt()} H2O", cx, fy, 0xFF38BDF8)
                             }
                             RoomType.HYDRO_FARM -> {
-                                foodGain += yieldAmt
-                                pushFloat("+${yieldAmt.toInt()} FOOD", cx, fy, 0xFF22C55E)
+                                val rawNeed = room.rawFoodPerCycle()
+                                if (s.rawFood - rawFoodUsed >= rawNeed) {
+                                    rawFoodUsed += rawNeed
+                                    foodGain += yieldAmt
+                                    pushFloat("+${yieldAmt.toInt()} RATIONS", cx, fy, 0xFF22C55E)
+                                }
                             }
                             RoomType.ATMO_SCRUBBER -> {
                                 oxygenGain += yieldAmt
@@ -313,10 +338,10 @@ class BunkerEngine(
                                 radDelta += room.width * room.level
                                 techDelta += 1
                             }
-                            RoomType.FORGE_WORKSHOP -> alloyDelta += 2 + room.width * room.level
+                            RoomType.FORGE_WORKSHOP -> alloyDelta += 1 + room.width * room.level
                             else -> Unit
                         }
-                        scrapDelta += (6 + room.width * 3 + room.level * 2)
+                        scrapDelta += (3 + room.width * 2 + room.level * 2)
                         prog = 0f
                         ready = false
                     } else {
@@ -327,6 +352,8 @@ class BunkerEngine(
 
             updatedRooms[i] = room.copy(
                 powered = isPowered,
+                isClosed = isKitchenClosed,
+                efficiencyPct = efficiencyPct,
                 integrity = integrity,
                 productionProgress = prog,
                 readyToCollect = ready,
@@ -565,11 +592,13 @@ class BunkerEngine(
             targetMorale = targetMorale.coerceIn(25f, 100f)
             val newMorale = sv.morale + (targetMorale - sv.morale) * dt * 0.14f
 
-            // XP gain & Director Auto-Level-Up
+            // Dual Leveling: Global XP + Per-Room Mastery XP + Room Primary Stat Training!
             val xpMult = if (hasExo) 1.15f else 1f
-            val xpGain = when (st) {
-                SurvivorState.WORKING, SurvivorState.REPAIRING -> 2.2f * dt * xpMult
-                SurvivorState.FIGHTING -> 7.0f * dt * xpMult
+            val activelyWorking = st == SurvivorState.WORKING && room != null && room.powered && !room.isClosed
+            val xpGain = when {
+                activelyWorking -> 0.85f * dt * xpMult
+                st == SurvivorState.REPAIRING -> 1.1f * dt * xpMult
+                st == SurvivorState.FIGHTING -> 4.5f * dt * xpMult
                 else -> 0f
             }
             var newXp = sv.xp + xpGain
@@ -578,7 +607,7 @@ class BunkerEngine(
             var pendingLvl = sv.pendingLevelUp
             if (newXp >= sv.xpForNextLevel() && lvl < 50) {
                 if (autoActive) {
-                    scrapDelta += 20 + lvl * 12
+                    scrapDelta += 15 + lvl * 8
                     lvl++
                     maxHp += 10f
                     hp = (maxHp - rad).coerceAtLeast(hp)
@@ -588,6 +617,40 @@ class BunkerEngine(
                 } else {
                     pendingLvl = true
                     newXp = sv.xpForNextLevel()
+                }
+            }
+
+            // Room Mastery Leveling & Primary Stat Training (work in a room -> excel faster there & grow that stat!)
+            var roomLevels = sv.roomLevels
+            var roomXpMap = sv.roomXp
+            var statXpMap = sv.statXp
+            var baseStats = sv.stats
+            if (activelyWorking && room != null && room.type != RoomType.ELEVATOR) {
+                val rType = room.type
+                val curRoomLvl = roomLevels[rType] ?: 0
+                if (curRoomLvl < 10) {
+                    val nextRXp = (roomXpMap[rType] ?: 0f) + 1.65f * dt * xpMult
+                    val neededRXp = 45f + curRoomLvl * 35f
+                    if (nextRXp >= neededRXp) {
+                        val newRLvl = curRoomLvl + 1
+                        roomLevels = roomLevels + (rType to newRLvl)
+                        roomXpMap = roomXpMap + (rType to 0f)
+                        pushFloat("${sv.name.substringBefore(" ")}: ${rType.title.substringBefore(" ")} ★$newRLvl!", wx, wf - 0.15f, 0xFF38BDF8)
+                    } else {
+                        roomXpMap = roomXpMap + (rType to nextRXp)
+                    }
+                }
+                val pStat = rType.primaryStat
+                if (pStat != null && baseStats.get(pStat) < 10) {
+                    val nextSXp = (statXpMap[pStat] ?: 0f) + 1.25f * dt * xpMult
+                    val neededSXp = 65f + baseStats.get(pStat) * 45f
+                    if (nextSXp >= neededSXp) {
+                        baseStats = baseStats.plus(mapOf(pStat to 1))
+                        statXpMap = statXpMap + (pStat to 0f)
+                        pushFloat("${sv.name.substringBefore(" ")}: +1 ${pStat.label.uppercase()}!", wx, wf - 0.30f, 0xFF22C55E)
+                    } else {
+                        statXpMap = statXpMap + (pStat to nextSXp)
+                    }
                 }
             }
 
@@ -609,6 +672,10 @@ class BunkerEngine(
                 morale = newMorale,
                 xp = newXp,
                 pendingLevelUp = pendingLvl,
+                stats = baseStats,
+                roomLevels = roomLevels,
+                roomXp = roomXpMap,
+                statXp = statXpMap,
                 speechBubble = speech,
                 speechTimer = speechTimer
             )
@@ -616,13 +683,15 @@ class BunkerEngine(
         medDelta = medGelRemaining - s.medGel
         radDelta = radFlushRemaining - s.radFlush
 
-        // 7. Wasteland Expeditions tick
+        // 7. Wasteland Expeditions tick (Hunt & Gather vs Scavenge)
         val updatedExpeditions = s.expeditions.map { exp ->
             if (exp.returning) {
                 exp.copy(returnSecondsRemaining = (exp.returnSecondsRemaining - dt).coerceAtLeast(0f))
             } else {
                 val newElapsed = exp.elapsedSeconds + dt
                 var nextTimer = exp.nextEventTimer - dt
+                var rawFoodFound = exp.foundRawFood
+                var waterFound = exp.foundWater
                 var scrapFound = exp.foundScrap
                 var alloyFound = exp.foundAlloy
                 var techFound = exp.foundTech
@@ -630,35 +699,69 @@ class BunkerEngine(
                 var logs = exp.logs
                 if (nextTimer <= 0f) {
                     val sv = updatedSurvivors.firstOrNull { it.id == exp.survivorId }
-                    val savvy = sv?.effectiveStats()?.savvy ?: 3
+                    val eff = sv?.effectiveStats() ?: ValorsStats()
                     val mins = (newElapsed / 60f).toInt().coerceAtLeast(1)
                     val roll = rng.nextFloat()
-                    if (roll < 0.24f + savvy * 0.02f) {
-                        val rarity = when {
-                            newElapsed > 300f && rng.nextFloat() < 0.25f -> ItemRarity.EPIC
-                            rng.nextFloat() < 0.45f -> ItemRarity.RARE
-                            else -> ItemRarity.COMMON
+
+                    if (exp.mission == ExpeditionMission.HUNT_GATHER) {
+                        val huntSkill = (eff.agility + eff.optics + eff.vitality) / 3
+                        if (roll < 0.62f) {
+                            val rf = rng.nextInt(4, 9) + huntSkill
+                            val wt = if (rng.nextFloat() < 0.45f) rng.nextInt(2, 6) else 0
+                            rawFoodFound += rf
+                            waterFound += wt
+                            val wtText = if (wt > 0) ", +$wt Water" else ""
+                            logs = (logs + ExpeditionLogEntry(mins, "Hunted & gathered +$rf Raw Food$wtText.", isLoot = true)).takeLast(18)
+                        } else if (roll < 0.84f) {
+                            val wt = rng.nextInt(4, 9) + eff.optics / 2
+                            val sc = rng.nextInt(8, 20)
+                            waterFound += wt
+                            scrapFound += sc
+                            logs = (logs + ExpeditionLogEntry(mins, "Collected +$wt Water from dew traps & +$sc Scrap.", isLoot = true)).takeLast(18)
+                        } else {
+                            val rf = rng.nextInt(2, 5)
+                            rawFoodFound += rf
+                            val flavor = GameCatalog.huntingEncounters.random(rng)
+                            logs = (logs + ExpeditionLogEntry(mins, "$flavor (+$rf Raw Food)")).takeLast(18)
                         }
-                        val item = GameCatalog.randomGear(rarity, rng)
-                        gearFound = gearFound + item
-                        logs = (logs + ExpeditionLogEntry(mins, "Recovered ${item.rarity.label} ${item.name}!", isLoot = true)).takeLast(18)
-                    } else if (roll < 0.65f) {
-                        val sc = rng.nextInt(25, 65) + savvy * 5
-                        val al = rng.nextInt(1, 4)
-                        val tc = if (rng.nextFloat() < 0.45f) 1 else 0
-                        scrapFound += sc
-                        alloyFound += al
-                        techFound += tc
-                        logs = (logs + ExpeditionLogEntry(mins, "Salvaged +$sc Scrap, +$al Alloy${if (tc > 0) ", +1 Tech" else ""}.", isLoot = true)).takeLast(18)
+                        nextTimer = rng.nextInt(14, 22).toFloat()
                     } else {
-                        val flavor = GameCatalog.wastelandEncounters.random(rng)
-                        logs = (logs + ExpeditionLogEntry(mins, flavor)).takeLast(18)
+                        val savvy = eff.savvy
+                        if (roll < 0.20f + savvy * 0.018f) {
+                            val rarity = when {
+                                newElapsed > 360f && rng.nextFloat() < 0.22f -> ItemRarity.EPIC
+                                rng.nextFloat() < 0.40f -> ItemRarity.RARE
+                                else -> ItemRarity.COMMON
+                            }
+                            val item = GameCatalog.randomGear(rarity, rng)
+                            gearFound = gearFound + item
+                            logs = (logs + ExpeditionLogEntry(mins, "Recovered ${item.rarity.label} ${item.name}!", isLoot = true)).takeLast(18)
+                        } else if (roll < 0.65f) {
+                            val sc = rng.nextInt(18, 46) + savvy * 4
+                            val al = rng.nextInt(1, 3)
+                            val tc = if (rng.nextFloat() < 0.35f) 1 else 0
+                            val rf = if (rng.nextFloat() < 0.30f) rng.nextInt(1, 4) else 0
+                            scrapFound += sc
+                            alloyFound += al
+                            techFound += tc
+                            rawFoodFound += rf
+                            val extra = buildString {
+                                if (tc > 0) append(", +1 Tech")
+                                if (rf > 0) append(", +$rf Raw Food")
+                            }
+                            logs = (logs + ExpeditionLogEntry(mins, "Salvaged +$sc Scrap, +$al Alloy$extra.", isLoot = true)).takeLast(18)
+                        } else {
+                            val flavor = GameCatalog.wastelandEncounters.random(rng)
+                            logs = (logs + ExpeditionLogEntry(mins, flavor)).takeLast(18)
+                        }
+                        nextTimer = rng.nextInt(16, 26).toFloat()
                     }
-                    nextTimer = rng.nextInt(14, 24).toFloat()
                 }
                 exp.copy(
                     elapsedSeconds = newElapsed,
                     nextEventTimer = nextTimer,
+                    foundRawFood = rawFoodFound,
+                    foundWater = waterFound,
                     foundScrap = scrapFound,
                     foundAlloy = alloyFound,
                     foundTech = techFound,
@@ -677,6 +780,7 @@ class BunkerEngine(
             power = (s.power + powerGain).coerceAtMost(s.maxPower),
             water = (s.water + waterGain).coerceAtMost(s.maxWater),
             food = (s.food + foodGain).coerceAtMost(s.maxFood),
+            rawFood = (s.rawFood - rawFoodUsed).coerceIn(0f, s.maxRawFood),
             oxygen = (s.oxygen + oxygenGain).coerceAtMost(s.maxOxygen),
             scrap = s.scrap + scrapDelta,
             alloy = s.alloy + alloyDelta,
@@ -693,6 +797,24 @@ class BunkerEngine(
         )
     }
 
+    private fun computeRoomEfficiency(room: BunkerRoom, workers: List<Survivor>): Float {
+        if (workers.isEmpty()) return 0f
+        val statType = room.type.primaryStat ?: StatType.RESOLVE
+        val staffRatio = (workers.size.toFloat() / room.maxWorkers.coerceAtLeast(1)).coerceIn(0.25f, 1f)
+        val staffFactor = 0.50f + 0.50f * staffRatio
+
+        val avgStat = workers.map { it.effectiveStats().get(statType) }.average().toFloat()
+        val avgRoomLvl = workers.map { it.roomLevelFor(room.type) }.average().toFloat()
+        val avgGlobalLvl = workers.map { it.level }.average().toFloat()
+
+        val reqStat = room.recommendedStatPerWorker().toFloat()
+        val statFactor = (avgStat / reqStat).coerceIn(0.42f, 1.80f)
+        val masteryBonus = 1f + avgRoomLvl * 0.14f
+        val globalBonus = 1f + ((avgGlobalLvl - 1f) * 0.03f).coerceAtMost(0.45f)
+
+        return (staffFactor * statFactor * masteryBonus * globalBonus).coerceIn(0.30f, 2.50f)
+    }
+
     private fun isProducer(type: RoomType): Boolean = type in setOf(
         RoomType.POWER_TURBINE, RoomType.GEO_REACTOR,
         RoomType.WATER_PURIFIER, RoomType.HYDRO_FARM,
@@ -702,12 +824,12 @@ class BunkerEngine(
 
     private fun computeRoomYield(room: BunkerRoom, hasRadCrops: Boolean): Float {
         val base = when (room.type) {
-            RoomType.POWER_TURBINE -> 38f
-            RoomType.GEO_REACTOR -> 78f
-            RoomType.WATER_PURIFIER -> 34f
-            RoomType.HYDRO_FARM -> 34f
-            RoomType.ATMO_SCRUBBER -> 40f
-            else -> 20f
+            RoomType.POWER_TURBINE -> 22f
+            RoomType.GEO_REACTOR -> 48f
+            RoomType.WATER_PURIFIER -> 19f
+            RoomType.HYDRO_FARM -> 24f
+            RoomType.ATMO_SCRUBBER -> 21f
+            else -> 14f
         }
         val cropBoost = if (hasRadCrops && (room.type == RoomType.HYDRO_FARM || room.type == RoomType.WATER_PURIFIER)) 1.25f else 1f
         return base * room.width * (1f + (room.level - 1) * 0.45f) * cropBoost
@@ -726,12 +848,13 @@ class BunkerEngine(
         var powerAdd = 0f
         var waterAdd = 0f
         var foodAdd = 0f
+        var rawFoodCost = 0f
         var o2Add = 0f
         var medAdd = 0
         var radAdd = 0
         var alloyAdd = 0
         var techAdd = 0
-        var scrapBonus = 6 + room.width * 4 + room.level * 3
+        var scrapBonus = 3 + room.width * 2 + room.level * 2
         if ("auto_drones" in s.unlockedTechIds) scrapBonus = (scrapBonus * 1.2f).toInt()
         var objKind: ObjectiveKind? = null
 
@@ -747,8 +870,13 @@ class BunkerEngine(
                 objKind = ObjectiveKind.COLLECT_WATER
             }
             RoomType.HYDRO_FARM -> {
+                rawFoodCost = room.rawFoodPerCycle()
+                if (s.rawFood < rawFoodCost) {
+                    showBanner("Kitchen closed — send a hunter out for Raw Food first!")
+                    return false
+                }
                 foodAdd = computeRoomYield(room, hasRadCrops)
-                pushFloat("+${foodAdd.toInt()} FOOD", cx, fy, 0xFF22C55E)
+                pushFloat("+${foodAdd.toInt()} RATIONS", cx, fy, 0xFF22C55E)
                 objKind = ObjectiveKind.COLLECT_FOOD
             }
             RoomType.ATMO_SCRUBBER -> {
@@ -765,7 +893,7 @@ class BunkerEngine(
                 pushFloat("+$radAdd RAD-FLUSH  +1 TECH", cx, fy, 0xFFA78BFA)
             }
             RoomType.FORGE_WORKSHOP -> {
-                alloyAdd = 2 + room.width * room.level
+                alloyAdd = 1 + room.width * room.level
                 pushFloat("+$alloyAdd ALLOY", cx, fy, 0xFFF38020)
             }
             else -> return false
@@ -773,14 +901,19 @@ class BunkerEngine(
 
         sound.playCollect()
         commitAction { cur ->
+            val nextRawFood = (cur.rawFood - rawFoodCost).coerceIn(0f, cur.maxRawFood)
             val updatedRooms = cur.rooms.map {
-                if (it.id == roomId) it.copy(productionProgress = 0f, readyToCollect = false) else it
+                if (it.id == roomId) {
+                    val closedNow = it.type == RoomType.HYDRO_FARM && nextRawFood < it.rawFoodPerCycle()
+                    it.copy(productionProgress = 0f, readyToCollect = false, isClosed = closedNow)
+                } else it
             }
             val updatedObjs = if (objKind != null) advanceObjectives(cur.objectives, objKind, 1) else cur.objectives
             cur.copy(
                 power = (cur.power + powerAdd).coerceAtMost(cur.maxPower),
                 water = (cur.water + waterAdd).coerceAtMost(cur.maxWater),
                 food = (cur.food + foodAdd).coerceAtMost(cur.maxFood),
+                rawFood = nextRawFood,
                 oxygen = (cur.oxygen + o2Add).coerceAtMost(cur.maxOxygen),
                 medGel = (cur.medGel + medAdd).coerceAtMost(cur.maxMedGel),
                 radFlush = (cur.radFlush + radAdd).coerceAtMost(cur.maxRadFlush),
@@ -808,6 +941,14 @@ class BunkerEngine(
         val s = liveState
         val room = s.rooms.firstOrNull { it.id == roomId } ?: return false
         if (room.incident != null || !isProducer(room.type)) return false
+        if (!room.powered) {
+            showBanner("Room is offline due to insufficient electricity!")
+            return false
+        }
+        if (room.type == RoomType.HYDRO_FARM && s.rawFood < room.rawFoodPerCycle()) {
+            showBanner("Kitchen is closed — send someone to Hunt & Gather raw food!")
+            return false
+        }
         val workers = s.survivors.filter { it.assignedRoomId == roomId && it.state == SurvivorState.WORKING }
         if (workers.isEmpty()) {
             showBanner("Assign at least 1 survivor before rushing!")
@@ -1211,19 +1352,30 @@ class BunkerEngine(
         return true
     }
 
-    fun sendToWasteland(survivorId: String, medGelToPack: Int = 2, radFlushToPack: Int = 1): Boolean {
+    fun sendToWasteland(
+        survivorId: String,
+        mission: ExpeditionMission = ExpeditionMission.HUNT_GATHER,
+        medGelToPack: Int = 1,
+        radFlushToPack: Int = 1
+    ): Boolean {
         val s = liveState
         val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
         if (sv.state == SurvivorState.EXPLORING || sv.state == SurvivorState.WAITING_AT_GATE) return false
         val med = min(medGelToPack, s.medGel)
         val rad = min(radFlushToPack, s.radFlush)
         sound.playBuild()
+        val startLog = if (mission == ExpeditionMission.HUNT_GATHER) {
+            "${sv.name} headed into the canyon to hunt game and forage raw food."
+        } else {
+            "${sv.name} stepped past the Blast Gate to scavenge scrap & tech."
+        }
         val exp = WastelandExpedition(
             id = "exp_${UUID.randomUUID().toString().take(6)}",
             survivorId = survivorId,
+            mission = mission,
             medGelCount = med,
             radFlushCount = rad,
-            logs = listOf(ExpeditionLogEntry(0, "${sv.name} stepped past the Blast Gate into the red canyon."))
+            logs = listOf(ExpeditionLogEntry(0, startLog))
         )
         commitAction { cur ->
             cur.copy(
@@ -1236,7 +1388,7 @@ class BunkerEngine(
                 objectives = advanceObjectives(cur.objectives, ObjectiveKind.SEND_EXPEDITION, 1)
             )
         }
-        showBanner("${sv.name} departed on a Wasteland Expedition!")
+        showBanner("${sv.name} departed: ${mission.title}!")
         return true
     }
 
@@ -1265,7 +1417,10 @@ class BunkerEngine(
         sound.playLevelUp()
         val gateId = s.rooms.firstOrNull { it.type == RoomType.BLAST_GATE }?.id
         commitAction { cur ->
+            val nextRawFood = (cur.rawFood + exp.foundRawFood).coerceAtMost(cur.maxRawFood)
             cur.copy(
+                rawFood = nextRawFood,
+                water = (cur.water + exp.foundWater).coerceAtMost(cur.maxWater),
                 scrap = cur.scrap + exp.foundScrap,
                 alloy = cur.alloy + exp.foundAlloy,
                 techParts = cur.techParts + exp.foundTech,
@@ -1279,12 +1434,19 @@ class BunkerEngine(
                         assignedRoomId = gateId,
                         worldX = 0.2f,
                         worldFloor = 0f,
-                        xp = it.xp + 45f
+                        xp = it.xp + 35f
                     ) else it
                 }
             )
         }
-        showBanner("Expedition collected: +${exp.foundScrap} Scrap, +${exp.foundAlloy} Alloy, ${exp.foundGear.size} Gear!")
+        val lootSummary = buildList {
+            if (exp.foundRawFood > 0) add("+${exp.foundRawFood} Raw Food")
+            if (exp.foundWater > 0) add("+${exp.foundWater} Water")
+            if (exp.foundScrap > 0) add("+${exp.foundScrap} Scrap")
+            if (exp.foundAlloy > 0) add("+${exp.foundAlloy} Alloy")
+            if (exp.foundGear.isNotEmpty()) add("${exp.foundGear.size} Gear")
+        }.joinToString(", ").ifEmpty { "Returned safely" }
+        showBanner("Expedition returned: $lootSummary!")
         return true
     }
 
@@ -1547,7 +1709,7 @@ class BunkerEngine(
         return when (kind) {
             ObjectiveKind.COLLECT_POWER -> BunkerObjective(id, kind, "Harvest Power 4 times", 4, rewardScrap = 180)
             ObjectiveKind.COLLECT_WATER -> BunkerObjective(id, kind, "Purify Water 4 times", 4, rewardScrap = 180)
-            ObjectiveKind.COLLECT_FOOD -> BunkerObjective(id, kind, "Harvest Aero-Farm 4 times", 4, rewardScrap = 180)
+            ObjectiveKind.COLLECT_FOOD -> BunkerObjective(id, kind, "Cook Rations 4 times", 4, rewardScrap = 180)
             ObjectiveKind.RUSH_SUCCESS -> BunkerObjective(id, kind, "Succeed at 2 Room Rushes", 2, rewardScrap = 240, rewardCrate = true)
             ObjectiveKind.BUILD_ROOM -> BunkerObjective(id, kind, "Construct 1 Bunker Room", 1, rewardScrap = 200)
             ObjectiveKind.UPGRADE_ROOM -> BunkerObjective(id, kind, "Upgrade any Room", 1, rewardScrap = 260, rewardCrate = true)
@@ -1558,21 +1720,24 @@ class BunkerEngine(
     }
 
     private fun recalculateCaps(s: BunkerState): BunkerState {
-        val vaultBonus = s.rooms.filter { it.type == RoomType.STORAGE_VAULT }.sumOf { it.width * it.level * 45 }
-        val powerCap = 120f + vaultBonus + s.rooms.filter { it.type == RoomType.POWER_TURBINE || it.type == RoomType.GEO_REACTOR }
-            .sumOf { it.width * (55 + it.level * 25) }
-        val waterCap = 110f + vaultBonus + s.rooms.filter { it.type == RoomType.WATER_PURIFIER }
-            .sumOf { it.width * (50 + it.level * 20) }
-        val foodCap = 110f + vaultBonus + s.rooms.filter { it.type == RoomType.HYDRO_FARM }
-            .sumOf { it.width * (50 + it.level * 20) }
-        val o2Cap = 120f + vaultBonus + s.rooms.filter { it.type == RoomType.ATMO_SCRUBBER }
-            .sumOf { it.width * (55 + it.level * 20) }
-        val medCap = 10 + s.rooms.filter { it.type == RoomType.MED_BAY }.sumOf { it.width * (4 + it.level * 2) }
-        val radCap = 10 + s.rooms.filter { it.type == RoomType.BIO_LAB }.sumOf { it.width * (4 + it.level * 2) }
+        val vaultBonus = s.rooms.filter { it.type == RoomType.STORAGE_VAULT }.sumOf { it.width * it.level * 35 }
+        val powerCap = 90f + vaultBonus + s.rooms.filter { it.type == RoomType.POWER_TURBINE || it.type == RoomType.GEO_REACTOR }
+            .sumOf { it.width * (38 + it.level * 18) }
+        val waterCap = 85f + vaultBonus + s.rooms.filter { it.type == RoomType.WATER_PURIFIER }
+            .sumOf { it.width * (34 + it.level * 16) }
+        val foodCap = 85f + vaultBonus + s.rooms.filter { it.type == RoomType.HYDRO_FARM }
+            .sumOf { it.width * (34 + it.level * 16) }
+        val rawFoodCap = 60f + vaultBonus + s.rooms.filter { it.type == RoomType.HYDRO_FARM }
+            .sumOf { it.width * (20 + it.level * 12) }
+        val o2Cap = 95f + vaultBonus + s.rooms.filter { it.type == RoomType.ATMO_SCRUBBER }
+            .sumOf { it.width * (38 + it.level * 16) }
+        val medCap = 8 + s.rooms.filter { it.type == RoomType.MED_BAY }.sumOf { it.width * (3 + it.level * 2) }
+        val radCap = 8 + s.rooms.filter { it.type == RoomType.BIO_LAB }.sumOf { it.width * (3 + it.level * 2) }
         return s.copy(
             maxPower = powerCap,
             maxWater = waterCap,
             maxFood = foodCap,
+            maxRawFood = rawFoodCap,
             maxOxygen = o2Cap,
             maxMedGel = medCap,
             maxRadFlush = radCap

@@ -5,10 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,6 +18,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xfalloutbunker.irondepth.data.*
 import com.xfalloutbunker.irondepth.ui.theme.IronColors
+
+private enum class AssignSortMode(val label: String) {
+    BEST_FIT("Best Fit"),
+    PRIMARY_STAT("Highest Stat"),
+    ROOM_MASTERY("Room ★"),
+    GLOBAL_LEVEL("Global Lvl")
+}
 
 @Composable
 fun RoomInspectorSheet(
@@ -29,30 +36,129 @@ fun RoomInspectorSheet(
     onUpgrade: () -> Unit,
     onDemolish: () -> Unit,
     onAssignSurvivor: (String) -> Unit,
+    onOpenWasteland: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var sortMode by remember(room.id) { mutableStateOf(AssignSortMode.BEST_FIT) }
     val workers = state.survivors.filter { it.assignedRoomId == room.id }
-    val availableCandidates = state.survivors.filter {
-        it.state != SurvivorState.EXPLORING &&
-            it.state != SurvivorState.WAITING_AT_GATE &&
-            it.assignedRoomId != room.id
-    }.sortedByDescending { sv ->
-        room.type.primaryStat?.let { sv.effectiveStats().get(it) } ?: sv.level
+    val primaryStat = room.type.primaryStat
+
+    val availableCandidates = remember(state.survivors, room.id, sortMode) {
+        val base = state.survivors.filter {
+            it.state != SurvivorState.EXPLORING &&
+                it.state != SurvivorState.WAITING_AT_GATE &&
+                it.assignedRoomId != room.id
+        }
+        when (sortMode) {
+            AssignSortMode.BEST_FIT -> base.sortedByDescending { it.roomFitScore(room.type) }
+            AssignSortMode.PRIMARY_STAT -> base.sortedByDescending { sv ->
+                primaryStat?.let { sv.effectiveStats().get(it) } ?: sv.level
+            }
+            AssignSortMode.ROOM_MASTERY -> base.sortedByDescending { it.roomLevelFor(room.type) * 100 + it.level }
+            AssignSortMode.GLOBAL_LEVEL -> base.sortedByDescending { it.level * 100 + (primaryStat?.let { s -> it.effectiveStats().get(s) } ?: 0) }
+        }
     }
 
-    val upgradeCost = room.upgradeCost()
-    val canUpgrade = upgradeCost > 0 && state.scrap >= upgradeCost
-    val canRush = room.incident == null && workers.isNotEmpty() && room.type in setOf(
+    val isProducer = room.type in setOf(
         RoomType.POWER_TURBINE, RoomType.GEO_REACTOR,
         RoomType.WATER_PURIFIER, RoomType.HYDRO_FARM,
         RoomType.ATMO_SCRUBBER, RoomType.MED_BAY, RoomType.BIO_LAB, RoomType.FORGE_WORKSHOP
     )
+    val upgradeCost = room.upgradeCost()
+    val canUpgrade = upgradeCost > 0 && state.scrap >= upgradeCost
+    val canRush = room.incident == null && room.powered && !room.isClosed && workers.isNotEmpty() && isProducer
 
     PanelScaffold(
         title = "${room.type.title.uppercase()}  •  LVL ${room.level}  (x${room.width})",
         subtitle = "${room.type.subtitle}  •  Integrity ${room.integrity.toInt()}%  •  Crew ${workers.size}/${room.maxWorkers}",
         onDismiss = onDismiss
     ) {
+        // Operational Status / Scarcity Diagnostics Banner
+        if (!room.powered) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(IronColors.DangerContainer)
+                    .border(1.dp, IronColors.Danger, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text("OFFLINE — NOT ENOUGH ELECTRICITY", color = IronColors.Danger, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Bunker power demand (${"%.1f".format(state.powerDemandPerSec)} kW/s) exceeds output. Assign stronger/higher-level crew to Turbine Bay, or build/upgrade Power.",
+                    color = IronColors.TextPrimary,
+                    fontSize = 10.sp
+                )
+            }
+        } else if (room.isClosed) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(IronColors.AccentContainer)
+                    .border(1.dp, IronColors.Accent, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("KITCHEN CLOSED — NO RAW FOOD TO COOK", color = IronColors.AccentBright, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Needs ${room.rawFoodPerCycle().toInt()} Raw Food per batch (Stock: ${state.rawFood.toInt()}). Send a survivor outside to Hunt & Gather!",
+                    color = IronColors.TextPrimary,
+                    fontSize = 10.sp
+                )
+                ActionButton(
+                    label = "DISPATCH HUNTER TO WASTELAND",
+                    bg = IronColors.Accent,
+                    border = IronColors.Accent,
+                    textColor = IronColors.Bg,
+                    enabled = true,
+                    onClick = onOpenWasteland,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else if (isProducer) {
+            val effColor = when {
+                workers.isEmpty() || room.efficiencyPct < 70 -> IronColors.Danger
+                room.efficiencyPct < 100 -> IronColors.AccentBright
+                else -> IronColors.Success
+            }
+            val reason = when {
+                workers.isEmpty() -> "Unstaffed — Assign crew to start production."
+                workers.size < room.maxWorkers && room.efficiencyPct < 95 -> "Understaffed (${workers.size}/${room.maxWorkers}) — Add more crew or higher-skilled workers."
+                room.efficiencyPct < 90 -> "Crew under-leveled for Lvl ${room.level} (Rec: ${primaryStat?.label ?: "Stat"} ${room.recommendedStatPerWorker()}+). Train here or swap in specialists."
+                else -> "Operating smoothly • Working here trains ${primaryStat?.label ?: "Skill"} & ${room.type.title} Mastery."
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(IronColors.Surface)
+                    .border(1.dp, IronColors.Border, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (workers.isEmpty()) "IDLE (0% EFFICIENCY)" else "EFFICIENCY: ${room.efficiencyPct}%",
+                        color = effColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(reason, color = IronColors.TextMuted, fontSize = 10.sp)
+                }
+                if (room.type == RoomType.HYDRO_FARM) {
+                    Text(
+                        text = "Raw: ${state.rawFood.toInt()}/${state.maxRawFood.toInt()}",
+                        color = if (state.rawFood < room.rawFoodPerCycle() * 2) IronColors.AccentBright else IronColors.Success,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
         if (room.needsRepair) {
             val repCost = room.repairCost()
             ActionButton(
@@ -65,6 +171,7 @@ fun RoomInspectorSheet(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+
         // Primary Room Action Buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -124,7 +231,8 @@ fun RoomInspectorSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 workers.take(4).forEach { sv ->
-                    val statVal = room.type.primaryStat?.let { sv.effectiveStats().get(it) } ?: sv.level
+                    val statVal = primaryStat?.let { sv.effectiveStats().get(it) } ?: sv.level
+                    val rLvl = sv.roomLevelFor(room.type)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -134,44 +242,90 @@ fun RoomInspectorSheet(
                             .padding(6.dp)
                     ) {
                         Text(sv.name.substringBefore(" "), color = IronColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        Text("Lvl ${sv.level} • ${room.type.primaryStat?.code ?: "★"}$statVal", color = IronColors.AccentBright, fontSize = 10.sp)
+                        Text("Lvl ${sv.level} • ★$rLvl • ${primaryStat?.code ?: ""}$statVal", color = IronColors.AccentBright, fontSize = 10.sp, maxLines = 1)
                     }
                 }
             }
         }
 
-        // Quick Assign List
+        // Quick Assign List with Sort Chips (Find Smartest / Most Experienced / Best Fit)
         if (room.type != RoomType.ELEVATOR && availableCandidates.isNotEmpty()) {
-            Text(
-                text = "TAP TO ASSIGN SURVIVOR",
-                color = IronColors.TextMuted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ASSIGN CREW (SORTED)",
+                    color = IronColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AssignSortMode.entries.forEach { mode ->
+                        val active = sortMode == mode
+                        val chipLabel = if (mode == AssignSortMode.PRIMARY_STAT && primaryStat != null) {
+                            "Top ${primaryStat.label}"
+                        } else mode.label
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) IronColors.AccentContainer else IronColors.Surface)
+                                .border(1.dp, if (active) IronColors.Accent else IronColors.Border, RoundedCornerShape(6.dp))
+                                .clickable { sortMode = mode }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = chipLabel,
+                                color = if (active) IronColors.AccentBright else IronColors.TextMuted,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(availableCandidates, key = { it.id }) { sv ->
-                    val statType = room.type.primaryStat
-                    val statVal = statType?.let { sv.effectiveStats().get(it) } ?: 0
+                itemsIndexed(availableCandidates, key = { _, it -> it.id }) { index, sv ->
+                    val statVal = primaryStat?.let { sv.effectiveStats().get(it) } ?: 0
+                    val rLvl = sv.roomLevelFor(room.type)
                     val currentRoom = state.rooms.firstOrNull { it.id == sv.assignedRoomId }?.type?.title ?: "Idle"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(IronColors.Surface)
-                            .border(1.dp, IronColors.Border, RoundedCornerShape(10.dp))
+                            .border(
+                                1.dp,
+                                if (index == 0) IronColors.Accent else IronColors.Border,
+                                RoundedCornerShape(10.dp)
+                            )
                             .clickable { onAssignSurvivor(sv.id) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(sv.name, color = IronColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text("Lvl ${sv.level} • Currently: $currentRoom", color = IronColors.TextMuted, fontSize = 10.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(sv.name, color = IronColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                if (index == 0) {
+                                    Text("BEST", color = IronColors.Gold, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                            Text(
+                                "Global Lvl ${sv.level} • Room ★$rLvl • Now: $currentRoom",
+                                color = IronColors.TextMuted,
+                                fontSize = 10.sp
+                            )
                         }
-                        if (statType != null) {
+                        if (primaryStat != null) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
@@ -180,7 +334,7 @@ fun RoomInspectorSheet(
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = "${statType.code} $statVal",
+                                    text = "${primaryStat.code} $statVal",
                                     color = IronColors.AccentBright,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold
