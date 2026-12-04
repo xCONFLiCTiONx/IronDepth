@@ -34,6 +34,7 @@ fun TopResourceHud(
     val respondersCount = state.survivors.count { it.emergencyRoomId != null }
     val offlineRoomsCount = state.rooms.count { !it.powered }
     val closedKitchensCount = state.rooms.count { it.type == com.xfalloutbunker.irondepth.data.RoomType.HYDRO_FARM && it.isClosed }
+    val cryoCount = state.cryosleepSurvivors.size
 
     Column(
         modifier = modifier
@@ -65,6 +66,25 @@ fun TopResourceHud(
                     color = IronColors.TextPrimary,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
+                )
+            }
+        } else if (cryoCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(IronColors.WaterContainer)
+                    .border(1.dp, IronColors.Water, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onTapCrew)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CRYOSLEEP: $cryoCount crew in emergency stasis — Tap to Revive",
+                    color = IronColors.Water,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
         } else if (offlineRoomsCount > 0 || closedKitchensCount > 0) {

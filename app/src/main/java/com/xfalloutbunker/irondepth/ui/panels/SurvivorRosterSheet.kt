@@ -29,6 +29,8 @@ fun SurvivorRosterSheet(
     initialExpandedId: String? = null,
     onHeal: (String, Boolean) -> Unit,
     onHealAll: () -> Unit,
+    onRevive: (String) -> Unit,
+    onReviveAll: () -> Unit,
     onEquip: (String, String) -> Unit,
     onSendWasteland: (String) -> Unit,
     onAdmit: (String) -> Unit,
@@ -39,14 +41,26 @@ fun SurvivorRosterSheet(
     var expandedId by remember(initialExpandedId) { mutableStateOf(initialExpandedId) }
     var sortByStat by remember { mutableStateOf<StatType?>(null) }
     val pendingCount = state.activeSurvivors.count { it.pendingLevelUp && it.level < 50 }
-    val injuredCount = state.activeSurvivors.count { it.hp < it.maxHp - 0.5f || it.radiation > 0.5f }
+    val injuredCount = state.activeSurvivors.count { it.state != SurvivorState.CRYOSLEEP && (it.hp < it.maxHp - 0.5f || it.radiation > 0.5f) }
+    val cryoCount = state.cryosleepSurvivors.size
 
     PanelScaffold(
         title = "CREW MANAGER (${state.activeSurvivors.size}/${state.maxPopulation})",
         subtitle = "Scrap: ${state.scrap}  •  Med-Gel: ${state.medGel}  •  Rad-Flush: ${state.radFlush}",
         onDismiss = onDismiss
     ) {
-        // Prominent LEVEL UP ALL & HEAL ALL buttons at top of Crew Manager!
+        // Prominent REVIVE ALL (if any in Cryosleep), LEVEL UP ALL & HEAL ALL buttons!
+        if (cryoCount > 0) {
+            ActionButton(
+                label = "REVIVE ALL FROM CRYOSLEEP ($cryoCount)",
+                bg = IronColors.Water,
+                border = IronColors.Water,
+                textColor = IronColors.Bg,
+                enabled = true,
+                onClick = onReviveAll,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -138,6 +152,11 @@ fun SurvivorRosterSheet(
                 val roomTitle = when (sv.state) {
                     SurvivorState.WAITING_AT_GATE -> "Waiting at Blast Gate"
                     SurvivorState.EXPLORING -> "Wasteland Expedition"
+                    SurvivorState.CRYOSLEEP -> "CRYOSLEEP (Stasis)"
+                    SurvivorState.IDLE_WAITING -> {
+                        val r = state.rooms.firstOrNull { it.id == sv.assignedRoomId }?.type?.title
+                        if (r != null) "$r (Waiting for Station)" else "Idle — Needs Station"
+                    }
                     else -> state.rooms.firstOrNull { it.id == sv.assignedRoomId }?.type?.title ?: "Idle"
                 }
 
@@ -206,7 +225,16 @@ fun SurvivorRosterSheet(
                             )
                         }
 
-                        if (sv.state == SurvivorState.WAITING_AT_GATE) {
+                        if (sv.state == SurvivorState.CRYOSLEEP) {
+                            ActionButton(
+                                label = "REVIVE",
+                                bg = IronColors.Water,
+                                border = IronColors.Water,
+                                textColor = IronColors.Bg,
+                                enabled = true,
+                                onClick = { onRevive(sv.id) }
+                            )
+                        } else if (sv.state == SurvivorState.WAITING_AT_GATE) {
                             ActionButton(
                                 label = "ADMIT",
                                 bg = IronColors.Accent,

@@ -70,7 +70,7 @@ fun RoomInspectorSheet(
 
     PanelScaffold(
         title = "${room.type.title.uppercase()}  •  LVL ${room.level}  (x${room.width})",
-        subtitle = "${room.type.subtitle}  •  Integrity ${room.integrity.toInt()}%  •  Crew ${workers.size}/${room.maxWorkers}",
+        subtitle = "${room.type.subtitle}  •  Stations: ${room.activeWorkstations}  •  Crew ${workers.size}/${room.maxWorkers}",
         onDismiss = onDismiss
     ) {
         // Operational Status / Scarcity Diagnostics Banner
@@ -213,9 +213,10 @@ fun RoomInspectorSheet(
         }
 
         // Assigned Crew Section
+        val waitingCount = workers.count { it.state == SurvivorState.IDLE_WAITING }
         Text(
-            text = "ASSIGNED CREW (${workers.size}/${room.maxWorkers})",
-            color = IronColors.TextMuted,
+            text = "ASSIGNED CREW (${workers.size}/${room.maxWorkers} • ${room.activeWorkstations} STATIONS${if (waitingCount > 0) " • $waitingCount WAITING" else ""})",
+            color = if (waitingCount > 0) IronColors.AccentBright else IronColors.TextMuted,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold
         )

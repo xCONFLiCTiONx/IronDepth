@@ -458,7 +458,7 @@ class BunkerEngine(
         if (endangeredRooms.isNotEmpty()) {
             val responders = updatedSurvivors.indices.filter {
                 val st = updatedSurvivors[it].state
-                st != SurvivorState.EXPLORING && st != SurvivorState.WAITING_AT_GATE
+                st != SurvivorState.EXPLORING && st != SurvivorState.WAITING_AT_GATE && st != SurvivorState.CRYOSLEEP
             }
             responders.forEachIndexed { idx, svIdx ->
                 val targetIncidentRoom = endangeredRooms[idx % endangeredRooms.size]
@@ -495,15 +495,46 @@ class BunkerEngine(
                 updatedSurvivors[i] = sv.copy(animPhase = sv.animPhase + dt * 2.5f)
                 continue
             }
+            if (sv.state == SurvivorState.CRYOSLEEP) {
+                // Safe in emergency Cryosleep — never dies, zero drain, gentle stasis shimmer
+                updatedSurvivors[i] = sv.copy(
+                    emergencyRoomId = null,
+                    animPhase = sv.animPhase + dt * 1.2f,
+                    speechTimer = (sv.speechTimer - dt).coerceAtLeast(0f),
+                    speechBubble = if (sv.speechTimer - dt <= 0f) null else sv.speechBubble
+                )
+                continue
+            }
 
             val activeTargetRoomId = sv.emergencyRoomId ?: sv.assignedRoomId
             val room = updatedRooms.firstOrNull { it.id == activeTargetRoomId }
             val desiredFloor = room?.floor ?: 0
+
+            // Determine workstation slot vs. overflow IDLE_WAITING spot for this room
+            var hasWorkstation = false
+            var stationFacingRight = sv.facingRight
             val desiredX = if (room != null) {
-                val workersInRoom = updatedSurvivors.filter { (it.emergencyRoomId ?: it.assignedRoomId) == room.id }
-                val idx = workersInRoom.indexOfFirst { it.id == sv.id }.coerceAtLeast(0)
-                val slotFrac = (idx + 0.5f) / workersInRoom.size.coerceAtLeast(1)
-                room.startCol + 0.18f + slotFrac * (room.width - 0.36f)
+                val roomOccupants = updatedSurvivors
+                    .filter {
+                        it.state != SurvivorState.CRYOSLEEP &&
+                            it.state != SurvivorState.EXPLORING &&
+                            it.state != SurvivorState.WAITING_AT_GATE &&
+                            (it.emergencyRoomId ?: it.assignedRoomId) == room.id
+                    }
+                    .sortedByDescending { it.roomFitScore(room.type) }
+                val idx = roomOccupants.indexOfFirst { it.id == sv.id }.coerceAtLeast(0)
+                val maxStations = if (room.incident != null) roomOccupants.size else room.activeWorkstations
+                if (idx < maxStations && (room.incident != null || (room.powered && !room.isClosed))) {
+                    hasWorkstation = true
+                    val spot = workstationSpotFor(room, idx)
+                    stationFacingRight = spot.second
+                    spot.first
+                } else {
+                    hasWorkstation = false
+                    val overflowIdx = (idx - maxStations).coerceAtLeast(0)
+                    val waitX = room.startCol + room.width - 0.24f - (overflowIdx * 0.22f)
+                    waitX.coerceIn(room.startCol + 0.18f, room.startCol + room.width - 0.18f)
+                }
             } else {
                 1.0f
             }
@@ -542,13 +573,17 @@ class BunkerEngine(
                 } else {
                     st = when {
                         room?.incident != null -> SurvivorState.FIGHTING
-                        room?.needsRepair == true -> SurvivorState.REPAIRING
-                        else -> SurvivorState.WORKING
+                        room?.needsRepair == true && hasWorkstation -> SurvivorState.REPAIRING
+                        hasWorkstation -> {
+                            facingRight = stationFacingRight
+                            SurvivorState.WORKING
+                        }
+                        else -> SurvivorState.IDLE_WAITING
                     }
                 }
             }
 
-            // Combat damage during incidents + Director Auto-Heal
+            // Combat & scarcity damage + ZERO-DEATH Cryosleep failsafe!
             var hp = sv.hp
             var rad = sv.radiation
             if (room?.incident != null && st == SurvivorState.FIGHTING) {
@@ -558,15 +593,19 @@ class BunkerEngine(
                     IncidentType.FIRE -> 1.8f
                     IncidentType.SURGE -> 1.6f
                 }
-                hp = (hp - dmg * dt).coerceAtLeast(18f)
+                hp = (hp - dmg * dt).coerceAtLeast(10f)
             } else {
-                if (!foodStarving && !waterLow && hp < sv.effectiveMaxHp()) {
+                if (!foodStarving && !waterLow && !oxygenLow && hp < sv.effectiveMaxHp()) {
                     hp = (hp + 2.2f * dt).coerceAtMost(sv.effectiveMaxHp())
                 }
             }
 
-            if (foodStarving) hp = (hp - 1.0f * dt).coerceAtLeast(20f)
-            if (waterLow) rad = (rad + 0.7f * dt).coerceAtMost(sv.maxHp * 0.45f)
+            if (foodStarving) hp = (hp - 1.1f * dt).coerceAtLeast(10f)
+            if (waterLow) {
+                hp = (hp - 1.2f * dt).coerceAtLeast(10f)
+                rad = (rad + 0.65f * dt).coerceAtMost(sv.maxHp * 0.45f)
+            }
+            if (oxygenLow) hp = (hp - 1.4f * dt).coerceAtLeast(10f)
             hp = hp.coerceAtMost(sv.effectiveMaxHp())
 
             if (autoActive && hp < sv.effectiveMaxHp() * 0.55f && medGelRemaining > 0) {
@@ -576,6 +615,21 @@ class BunkerEngine(
             if (autoActive && rad > 18f && radFlushRemaining > 0) {
                 radFlushRemaining--
                 rad = 0f
+            }
+
+            // Emergency Cryosleep Failsafe — nobody EVER dies!
+            var speechTimer = (sv.speechTimer - dt).coerceAtLeast(0f)
+            var speech = if (speechTimer <= 0f) null else sv.speechBubble
+            if (hp <= 14f) {
+                st = SurvivorState.CRYOSLEEP
+                hp = 15f
+                speech = "Entering Cryosleep..."
+                speechTimer = 3.2f
+                pushFloat("${sv.name.substringBefore(" ")} -> CRYOSLEEP", wx, wf, 0xFF38BDF8)
+                showBanner("${sv.name} entered emergency Cryosleep! Revive them in Crew Manager.")
+            } else if (st == SurvivorState.IDLE_WAITING && speech == null && rng.nextFloat() < dt * 0.06f) {
+                speech = listOf("Assign me?", "Need a station!", "Standing by...", "Got a job for me?").random(rng)
+                speechTimer = 2.6f
             }
 
             // Morale drift
@@ -654,9 +708,6 @@ class BunkerEngine(
                 }
             }
 
-            val speechTimer = (sv.speechTimer - dt).coerceAtLeast(0f)
-            val speech = if (speechTimer <= 0f) null else sv.speechBubble
-
             updatedSurvivors[i] = sv.copy(
                 worldX = wx,
                 worldFloor = wf,
@@ -664,6 +715,7 @@ class BunkerEngine(
                 targetFloor = desiredFloor,
                 facingRight = facingRight,
                 state = st,
+                emergencyRoomId = if (st == SurvivorState.CRYOSLEEP) null else sv.emergencyRoomId,
                 animPhase = sv.animPhase + dt * (if (st == SurvivorState.WALKING) 8.5f else 3.2f),
                 level = lvl,
                 maxHp = maxHp,
@@ -909,10 +961,37 @@ class BunkerEngine(
         )
     }
 
+    private fun workstationSpotFor(room: BunkerRoom, stationIndex: Int): Pair<Float, Boolean> {
+        val tileIdx = stationIndex % room.width.coerceAtLeast(1)
+        val slotInTile = stationIndex / room.width.coerceAtLeast(1)
+        val (frac, faceRight) = when (room.type) {
+            RoomType.POWER_TURBINE, RoomType.GEO_REACTOR ->
+                if (slotInTile == 0) 0.28f to true else 0.72f to false
+            RoomType.WATER_PURIFIER ->
+                if (slotInTile == 0) 0.26f to true else 0.70f to false
+            RoomType.HYDRO_FARM ->
+                if (slotInTile == 0) 0.32f to true else 0.68f to false
+            RoomType.ATMO_SCRUBBER ->
+                if (slotInTile == 0) 0.34f to true else 0.70f to false
+            RoomType.MED_BAY, RoomType.BIO_LAB ->
+                if (slotInTile == 0) 0.28f to true else 0.72f to false
+            RoomType.FORGE_WORKSHOP ->
+                if (slotInTile == 0) 0.30f to true else 0.70f to false
+            RoomType.COMMS_ARRAY ->
+                if (slotInTile == 0) 0.34f to true else 0.68f to false
+            RoomType.BLAST_GATE ->
+                if (slotInTile == 0) 0.36f to false else 0.66f to false
+            else ->
+                if (slotInTile == 0) 0.32f to true else 0.68f to false
+        }
+        return (room.startCol + tileIdx + frac) to faceRight
+    }
+
     private fun computeRoomEfficiency(room: BunkerRoom, workers: List<Survivor>): Float {
         if (workers.isEmpty()) return 0f
         val statType = room.type.primaryStat ?: StatType.RESOLVE
-        val staffRatio = (workers.size.toFloat() / room.maxWorkers.coerceAtLeast(1)).coerceIn(0.25f, 1f)
+        val stations = room.activeWorkstations.coerceAtLeast(1)
+        val staffRatio = (workers.size.toFloat() / stations).coerceIn(0.25f, 1f)
         val staffFactor = 0.50f + 0.50f * staffRatio
 
         val avgStat = workers.map { it.effectiveStats().get(statType) }.average().toFloat()
@@ -1433,9 +1512,9 @@ class BunkerEngine(
     }
 
     fun healAllSurvivors(): Int {
-        val injured = liveState.activeSurvivors.filter { it.hp < it.maxHp - 0.5f || it.radiation > 0.5f }
+        val injured = liveState.activeSurvivors.filter { it.state != SurvivorState.CRYOSLEEP && (it.hp < it.maxHp - 0.5f || it.radiation > 0.5f) }
         if (injured.isEmpty()) {
-            showBanner("All crew members are already at 100% health!")
+            showBanner("All awake crew members are already at 100% health!")
             return 0
         }
         var healed = 0
@@ -1444,6 +1523,54 @@ class BunkerEngine(
         }
         if (healed > 0) showBanner("Healed & cured $healed crew member(s) to 100% HP!")
         return healed
+    }
+
+    fun reviveSurvivor(survivorId: String): Boolean {
+        val s = liveState
+        val sv = s.survivors.firstOrNull { it.id == survivorId } ?: return false
+        if (sv.state != SurvivorState.CRYOSLEEP) return false
+        val useMed = s.medGel > 0
+        sound.playLevelUp()
+        commitAction { cur ->
+            val hasMed = cur.medGel > 0
+            cur.copy(
+                medGel = if (hasMed) (cur.medGel - 1).coerceAtLeast(0) else cur.medGel,
+                survivors = cur.survivors.map { item ->
+                    if (item.id == survivorId) {
+                        val nextRad = if (hasMed) 0f else (item.radiation * 0.5f)
+                        val effMax = (item.maxHp - nextRad).coerceAtLeast(item.maxHp * 0.4f)
+                        val restoredHp = if (hasMed) effMax else (effMax * 0.70f).coerceAtLeast(45f)
+                        item.copy(
+                            state = SurvivorState.WALKING,
+                            hp = restoredHp,
+                            radiation = nextRad,
+                            morale = item.morale.coerceAtLeast(62f),
+                            speechBubble = "Back from Cryosleep!",
+                            speechTimer = 2.8f
+                        )
+                    } else item
+                }
+            )
+        }
+        pushFloat("REVIVED!", sv.worldX, sv.worldFloor, 0xFF38BDF8)
+        showBanner("${sv.name} revived from Cryosleep${if (useMed) " (100% HP via Med-Gel)" else ""}!")
+        return true
+    }
+
+    fun reviveAllSurvivors(): Int {
+        val sleepers = liveState.cryosleepSurvivors
+        if (sleepers.isEmpty()) {
+            showBanner("No crew members are in Cryosleep.")
+            return 0
+        }
+        var count = 0
+        for (sv in sleepers) {
+            if (reviveSurvivor(sv.id)) count++
+        }
+        if (count > 0) {
+            showBanner("Revived all $count crew member(s) from Cryosleep!")
+        }
+        return count
     }
 
     fun equipGear(survivorId: String, gearId: String): Boolean {

@@ -241,12 +241,14 @@ data class ValorsStats(
 
 enum class SurvivorState {
     WORKING,
+    IDLE_WAITING,
     WALKING,
     RIDING_ELEVATOR,
     FIGHTING,
     REPAIRING,
     WAITING_AT_GATE,
-    EXPLORING
+    EXPLORING,
+    CRYOSLEEP
 }
 
 @Serializable
@@ -369,6 +371,13 @@ data class BunkerRoom(
 ) {
     val endColExclusive: Int get() = startCol + width
     val maxWorkers: Int get() = if (type == RoomType.ELEVATOR) 0 else type.baseCapacityPerTile * width
+    val activeWorkstations: Int
+        get() = when (type) {
+            RoomType.ELEVATOR -> 0
+            RoomType.BUNK_QUARTERS -> 0
+            RoomType.BLAST_GATE -> width
+            else -> (width * level.coerceAtMost(2)).coerceAtMost(maxWorkers)
+        }
     val needsRepair: Boolean get() = integrity < 99.5f
 
     fun rawFoodPerCycle(): Float = if (type == RoomType.HYDRO_FARM) 10f * width else 0f
@@ -554,12 +563,18 @@ data class BunkerState(
         get() = rooms.filter { it.powered && !it.isClosed }
             .sumOf { (it.type.powerDrain * it.width * (1f + (it.level - 1) * 0.28f)).toDouble() }.toFloat()
 
+    val awakeSurvivors: List<Survivor>
+        get() = activeSurvivors.filter { it.state != SurvivorState.CRYOSLEEP }
+
+    val cryosleepSurvivors: List<Survivor>
+        get() = activeSurvivors.filter { it.state == SurvivorState.CRYOSLEEP }
+
     val foodDemandPerSec: Float
-        get() = activeSurvivors.size * 0.26f
+        get() = awakeSurvivors.size * 0.26f
 
     val waterDemandPerSec: Float
-        get() = activeSurvivors.size * 0.28f
+        get() = awakeSurvivors.size * 0.28f
 
     val oxygenDemandPerSec: Float
-        get() = activeSurvivors.size * 0.19f + rooms.count { it.incident?.type == IncidentType.FIRE } * 1.1f
+        get() = awakeSurvivors.size * 0.19f + rooms.count { it.incident?.type == IncidentType.FIRE } * 1.1f
 }

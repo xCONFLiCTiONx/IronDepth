@@ -488,7 +488,7 @@ fun BunkerCanvas(
                 if (sv.id == draggingSurvivorId) return@forEachIndexed
                 val sx = leftMargin - (44f + idx * 36f) * density
                 val sy = surfaceH + floorH - 8f * density
-                drawSurvivorCharacter(sv, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = true)
+                drawSurvivorCharacter(sv, null, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = true)
             }
 
             for (sv in state.survivors) {
@@ -496,7 +496,8 @@ fun BunkerCanvas(
                 if (sv.id == draggingSurvivorId) continue
                 val sx = leftMargin + sv.worldX * tileW
                 val sy = surfaceH + sv.worldFloor * floorH + floorH - 8f * density
-                drawSurvivorCharacter(sv, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
+                val roomType = state.rooms.firstOrNull { it.id == (sv.emergencyRoomId ?: sv.assignedRoomId) }?.type
+                drawSurvivorCharacter(sv, roomType, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
             }
 
             // Highlight target room or wasteland drop zone while dragging a survivor
@@ -561,7 +562,7 @@ fun BunkerCanvas(
             val sy = dragScreenPos.y - 26f * density
             drawCircle(Color(0xFFF38020).copy(alpha = 0.28f), radius = 30f * density, center = Offset(sx, sy - 26f * density))
             drawCircle(Color(0xFFFAAD3F), radius = 30f * density, center = Offset(sx, sy - 26f * density), style = Stroke(2f * density))
-            drawSurvivorCharacter(draggedSvScreen, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
+            drawSurvivorCharacter(draggedSvScreen, null, assets, sx, sy, animTime, density, badgePaint, labelPaint, isWaiting = false)
             labelPaint.textSize = 11f * density
             labelPaint.color = android.graphics.Color.parseColor("#FAAD3F")
             drawContext.canvas.nativeCanvas.drawText(draggedSvScreen.name, sx, sy - 64f * density, labelPaint)
@@ -1111,6 +1112,7 @@ private fun DrawScope.drawIncidentEffects(
 
 private fun DrawScope.drawSurvivorCharacter(
     sv: Survivor,
+    roomType: RoomType?,
     assets: BunkerAssetCache,
     cx: Float,
     footY: Float,
@@ -1120,9 +1122,26 @@ private fun DrawScope.drawSurvivorCharacter(
     labelPaint: Paint,
     isWaiting: Boolean
 ) {
+    val isCryo = sv.state == SurvivorState.CRYOSLEEP
     val isWalking = sv.state == SurvivorState.WALKING
-    val bob = if (isWalking) abs(sin(sv.animPhase)) * 3.0f * density else sin(sv.animPhase * 0.8f) * 0.9f * density
-    val tiltDeg = if (isWalking) sin(sv.animPhase) * 4.2f else 0f
+    val isWorking = sv.state == SurvivorState.WORKING || sv.state == SurvivorState.REPAIRING
+    val isIdleWaiting = sv.state == SurvivorState.IDLE_WAITING
+
+    val workPulse = sin(animTime * 7.2f + sv.worldX * 3.1f)
+    val bob = when {
+        isCryo -> 0f
+        isWalking -> abs(sin(sv.animPhase)) * 3.0f * density
+        isWorking -> abs(workPulse) * 1.8f * density
+        isIdleWaiting -> sin(animTime * 2.2f + sv.worldX) * 0.6f * density
+        else -> sin(sv.animPhase * 0.8f) * 0.9f * density
+    }
+    val tiltDeg = when {
+        isCryo -> 0f
+        isWalking -> sin(sv.animPhase) * 4.2f
+        isWorking -> (if (sv.facingRight) 1f else -1f) * (3.5f + workPulse * 3.0f)
+        isIdleWaiting -> sin(animTime * 1.7f + sv.worldX) * 1.8f
+        else -> 0f
+    }
     val y = footY - bob
 
     // Ground contact shadow
@@ -1140,7 +1159,7 @@ private fun DrawScope.drawSurvivorCharacter(
         val charW = charH * aspect
         withTransform({
             translate(left = cx, top = y)
-            if (!sv.facingRight) scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
+            if (!isIdleWaiting && !isCryo && !sv.facingRight) scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
             if (tiltDeg != 0f) rotate(degrees = tiltDeg, pivot = Offset.Zero)
         }) {
             drawImage(
@@ -1148,9 +1167,106 @@ private fun DrawScope.drawSurvivorCharacter(
                 srcOffset = IntOffset.Zero,
                 srcSize = IntSize(sprite.width, sprite.height),
                 dstOffset = IntOffset((-charW * 0.5f).toInt(), (-charH).toInt()),
-                dstSize = IntSize(charW.toInt().coerceAtLeast(1), charH.toInt().coerceAtLeast(1))
+                dstSize = IntSize(charW.toInt().coerceAtLeast(1), charH.toInt().coerceAtLeast(1)),
+                alpha = if (isCryo) 0.72f else 1f
             )
         }
+    }
+
+    // Room-specific active workstation effects so working crew look visibly busy!
+    if (isWorking && !isWaiting) {
+        val dir = if (sv.facingRight) 1f else -1f
+        val wx = cx + dir * 13f * density
+        val wy = y - 28f * density
+        when (roomType) {
+            RoomType.POWER_TURBINE, RoomType.GEO_REACTOR, RoomType.FORGE_WORKSHOP -> {
+                // Rhythmic welding / console sparks
+                val sp = (animTime * 3.2f + sv.worldX) % 1f
+                if (sp < 0.65f) {
+                    drawCircle(Color(0xFFFAAD3F).copy(alpha = (1f - sp) * 0.85f), 2.2f * density, Offset(wx + dir * sp * 8f * density, wy - sp * 9f * density))
+                    drawCircle(Color(0xFFFEF08A).copy(alpha = (1f - sp) * 0.9f), 1.4f * density, Offset(wx + dir * sp * 5f * density, wy + sp * 4f * density))
+                }
+            }
+            RoomType.HYDRO_FARM -> {
+                // Warm rising cooking steam puffs at the stove
+                for (p in 0..1) {
+                    val ph = (animTime * 1.1f + p * 0.5f + sv.worldX) % 1f
+                    drawCircle(
+                        color = Color(0xFFF4F4F5).copy(alpha = (1f - ph) * 0.45f),
+                        radius = (2.0f + ph * 3.2f) * density,
+                        center = Offset(wx + sin(animTime * 4f + p) * 2f * density, wy - ph * 16f * density)
+                    )
+                }
+            }
+            RoomType.WATER_PURIFIER, RoomType.ATMO_SCRUBBER -> {
+                // Valve mist / cyan pressure pulse
+                val ph = (animTime * 1.6f + sv.worldX) % 1f
+                drawCircle(
+                    color = Color(0xFF38BDF8).copy(alpha = (1f - ph) * 0.65f),
+                    radius = (2f + ph * 5f) * density,
+                    center = Offset(wx, wy),
+                    style = Stroke(1.3f * density)
+                )
+            }
+            RoomType.MED_BAY, RoomType.BIO_LAB, RoomType.COMMS_ARRAY -> {
+                // Pulsing holo-terminal glow in front of worker
+                val glow = 0.25f + 0.22f * sin(animTime * 6f + sv.worldX)
+                val col = if (roomType == RoomType.BIO_LAB) Color(0xFFA78BFA) else Color(0xFF2DD4BF)
+                drawRoundRect(
+                    color = col.copy(alpha = glow),
+                    topLeft = Offset(wx - 4f * density, wy - 5f * density),
+                    size = Size(8f * density, 9f * density),
+                    cornerRadius = CornerRadius(2f * density)
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    // Emergency Cryosleep stasis capsule overlay
+    if (isCryo) {
+        val podW = 28f * density
+        val podH = 60f * density
+        val px = cx - podW * 0.5f
+        val py = footY - podH + 1f * density
+        val frostPulse = 0.20f + 0.12f * sin(animTime * 3.0f + sv.worldX)
+        drawRoundRect(
+            color = Color(0xFF38BDF8).copy(alpha = frostPulse),
+            topLeft = Offset(px, py),
+            size = Size(podW, podH),
+            cornerRadius = CornerRadius(12f * density)
+        )
+        drawRoundRect(
+            color = Color(0xFF7DD3FC).copy(alpha = 0.85f),
+            topLeft = Offset(px, py),
+            size = Size(podW, podH),
+            cornerRadius = CornerRadius(12f * density),
+            style = Stroke(1.8f * density)
+        )
+        // Metallic pod base & cap
+        drawRoundRect(Color(0xFF1E293B), Offset(px - 1f * density, footY - 5f * density), Size(podW + 2f * density, 6f * density), CornerRadius(3f * density))
+        drawRoundRect(Color(0xFF1E293B), Offset(px + 2f * density, py - 2f * density), Size(podW - 4f * density, 5f * density), CornerRadius(3f * density))
+
+        // CRYO badge above capsule
+        val by = py - 14f * density
+        drawRoundRect(Color(0xFF0E1726).copy(alpha = 0.92f), Offset(cx - 18f * density, by), Size(36f * density, 12f * density), CornerRadius(6f * density))
+        drawRoundRect(Color(0xFF38BDF8), Offset(cx - 18f * density, by), Size(36f * density, 12f * density), CornerRadius(6f * density), style = Stroke(1.2f * density))
+        badgePaint.textSize = 7.5f * density
+        badgePaint.color = android.graphics.Color.parseColor("#38BDF8")
+        drawContext.canvas.nativeCanvas.drawText("CRYO", cx, by + 8.8f * density, badgePaint)
+        badgePaint.color = android.graphics.Color.parseColor("#121214")
+    }
+
+    // Idle / Overflow waiting indicator ("?" looking for an assignment)
+    if (isIdleWaiting && !isWaiting && sv.speechBubble == null && !sv.pendingLevelUp) {
+        val bobQ = sin(animTime * 4f + sv.worldX) * 2f * density
+        val qy = y - charH - 14f * density + bobQ
+        drawCircle(Color(0xFF18181B).copy(alpha = 0.9f), 7.5f * density, Offset(cx, qy))
+        drawCircle(Color(0xFFFAAD3F), 7.5f * density, Offset(cx, qy), style = Stroke(1.4f * density))
+        badgePaint.textSize = 9f * density
+        badgePaint.color = android.graphics.Color.parseColor("#FAAD3F")
+        drawContext.canvas.nativeCanvas.drawText("?", cx, qy + 3.2f * density, badgePaint)
+        badgePaint.color = android.graphics.Color.parseColor("#121214")
     }
 
     // Combat muzzle flash when fighting
